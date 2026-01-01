@@ -4,12 +4,13 @@ import React, { useRef, useState, useCallback } from 'react';
 import CodeMirror, { ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import { markdown } from '@codemirror/lang-markdown';
 import { EditorView } from '@codemirror/view';
-import { useTypewriterSound } from '@/hooks/useTypewriterSound';
+import { useTypewriterSound, SoundType } from '@/hooks/useTypewriterSound';
 
 export default function TypewriterEditor() {
   const [content, setContent] = useState("# Untitled\n\nStart typing...");
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const { playClick } = useTypewriterSound(soundEnabled);
+  const [soundType, setSoundType] = useState<SoundType>('classic');
+  const { playClick } = useTypewriterSound(soundEnabled, soundType);
   const editorRef = useRef<ReactCodeMirrorRef>(null);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -110,24 +111,40 @@ export default function TypewriterEditor() {
       />
 
       {/* Floating Toolbar */}
-      <div className="fixed bottom-6 right-6 flex gap-4 opacity-50 hover:opacity-100 transition-opacity">
-        <button 
-            onClick={toggleSound} 
-            className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono"
-            title={soundEnabled ? "Mute" : "Unmute"}
-        >
-            {soundEnabled ? "🔊" : "🔇"}
-        </button>
+      <div className="fixed bottom-6 right-6 flex gap-4 opacity-50 hover:opacity-100 transition-opacity items-center">
+        <div className="flex gap-2 bg-gray-100 p-1 rounded-full">
+            <button 
+                onClick={toggleSound} 
+                className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono w-10 h-10 flex items-center justify-center transition-colors"
+                title={soundEnabled ? "Mute" : "Unmute"}
+            >
+                {soundEnabled ? "🔊" : "🔇"}
+            </button>
+            
+            {soundEnabled && (
+                <select
+                    value={soundType}
+                    onChange={(e) => setSoundType(e.target.value as SoundType)}
+                    className="bg-transparent text-sm font-mono outline-none cursor-pointer pr-2"
+                    title="Select Sound Type"
+                >
+                    <option value="classic">Classic</option>
+                    <option value="deep">Thock</option>
+                    <option value="sharp">Clicky</option>
+                </select>
+            )}
+        </div>
+
         <button 
             onClick={handleCopy} 
-            className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono"
+            className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono w-10 h-10 flex items-center justify-center transition-colors"
             title="Copy to Clipboard"
         >
             📋
         </button>
         <button 
             onClick={handleExport} 
-            className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono"
+            className="p-2 bg-gray-200 rounded-full hover:bg-gray-300 text-sm font-mono w-10 h-10 flex items-center justify-center transition-colors"
             title="Download Markdown"
         >
             💾
