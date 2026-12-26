@@ -6,10 +6,10 @@ import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ink, struckRanges } from '@/lib/ink';
 import { loadDesk, loadSettings, storeDesk, storeSettings, type Settings } from '@/lib/settings';
-import { blankSheet, fileName, lastSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
+import { blankSheet, fileName, lastSheet, removeSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
 import { keyFor } from '@/lib/keys';
 import { DaktiloSound, returnSeconds } from '@/lib/sound';
-import { Stage } from '@/lib/stage';
+import { Stage, type Fate } from '@/lib/stage';
 import { backKey, keystroke, permanentInk, returnKey, sameLetter, strikeKey } from '@/lib/typing';
 import { Adjust, Drawer } from './Controls';
 import { LetterPanel } from './LetterPanel';
@@ -23,6 +23,38 @@ const LINE_FOOT = 26;
 /** Size of the machine that leaves some desk around it, and room for the tea, in a window like this one. */
 function fitZoom(width: number, height: number) {
   return width > 720 && height > 520 ? Math.min(1.8, Math.max(0.78, Math.min(width / 1330, height / 945))) : 1;
+}
+
+/** The writing as it looks now, for the sheet that is about to leave the machine. */
+function paintPage(g: CanvasRenderingContext2D, editor: EditorView, carriage: HTMLElement, above: number) {
+  const frame = carriage.getBoundingClientRect();
+  const top = frame.bottom - LINE_FOOT - above;
+  const style = getComputedStyle(editor.contentDOM);
+  g.font = `${style.fontSize} ${style.fontFamily}`;
+  g.fillStyle = style.color;
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = g.measureText('x');
+  const range = document.createRange();
+  const texts = document.createTreeWalker(editor.contentDOM, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const node = texts.currentNode as Text;
+    const parent = node.parentElement!;
+    if (parent.closest('.cm-placeholder')) continue;
+    range.selectNodeContents(node);
+    const box = range.getBoundingClientRect();
+    if (box.bottom < Math.max(0, top) || box.top > frame.bottom) continue;
+    const ink = parent.closest<HTMLElement>('.ink');
+    g.globalAlpha = ink ? Number(getComputedStyle(ink).opacity) : 1;
+    const over = ink?.dataset.over;
+    for (let i = 0; i < node.length; i++) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const at = range.getBoundingClientRect();
+      const y = (at.top + at.bottom + up - down) / 2 - top;
+      g.fillText(node.data[i], at.left - frame.left, y);
+      if (over) g.fillText(over[i] ?? over, at.left - frame.left, y);
+    }
+  }
+  g.globalAlpha = 1;
 }
 
 /** One key on the page. */
@@ -44,6 +76,8 @@ export default function Daktilo() {
   });
   const [lampHour, setLampHour] = useState(isLampHour);
   const [notice, setNotice] = useState('');
+  /** The page just thrown away, while it can still be taken back. */
+  const [thrown, setThrown] = useState<Sheet | null>(null);
   const [flat, setFlat] = useState(false);
   const [opening, setOpening] = useState(() => settings.opening && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sound] = useState(() => new DaktiloSound());
@@ -67,7 +101,7 @@ export default function Daktilo() {
   const place = useRef({ x: 0, column: 0 });
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
-  const latest = useRef(() => {});
+  const latest = useRef<() => void>(() => {});
 
   const snapshot = useCallback(
     (): Sheet => ({
@@ -75,6 +109,7 @@ export default function Daktilo() {
       text: view.current?.state.doc.toString() ?? sheet.text,
       struck: view.current ? struckRanges(view.current.state) : sheet.struck,
       paper: settings.paper,
+      ...(sheet.kept && { kept: true }),
       updated: Date.now(),
     }),
     [sheet, settings.paper],
@@ -82,10 +117,11 @@ export default function Daktilo() {
 
   const save = useCallback(() => {
     clearTimeout(saving.current);
-    if (!dirty.current) return;
+    if (!dirty.current) return true;
     const kept = saveSheet(localStorage, snapshot());
     dirty.current = !kept;
     setNotice(kept ? '' : 'This page could not be saved in the browser. Use “Save file” to keep a copy.');
+    return kept;
   }, [snapshot]);
 
   const typeKey = useCallback((char: string) => {
@@ -344,6 +380,14 @@ export default function Daktilo() {
           else if (cue === 'ratchet') sound.roll();
           else sound.carriageReturn(0.5, true);
         },
+        onFeed: (short) => {
+          const el = room.current!;
+          if (short === null) delete el.dataset.sheet;
+          else el.dataset.sheet = short === 'out' ? 'out' : 'in';
+          carriage.current?.style.setProperty('--feed', `${typeof short === 'number' ? short : 0}px`);
+          // Part of the page was out of sight, so the editor may not have measured it.
+          if (short === null) view.current?.requestMeasure();
+        },
         onReady: () => {
           setOpening(false);
           view.current?.focus();
@@ -367,14 +411,13 @@ export default function Daktilo() {
     };
   }, [letGo, sound, typeKey]);
 
-  // Any key or click finishes setting up at once. The key itself is still typed.
+  // Any key or click finishes setting up, or changing the sheet, at once. The key itself is still typed.
   useEffect(() => {
-    if (!opening) return;
     const hurry = () => stage.current?.hurry();
     const events = ['pointerdown', 'keydown', 'wheel'] as const;
     events.forEach((type) => window.addEventListener(type, hurry, { capture: true, passive: true }));
     return () => events.forEach((type) => window.removeEventListener(type, hurry, true));
-  }, [opening]);
+  }, []);
 
   useEffect(() => {
     let shifted = false;
@@ -600,15 +643,55 @@ export default function Daktilo() {
 
   const swap = (next: Sheet) => {
     if (next.id === sheet.id) return refocus();
-    save();
-    sound.paper();
+    // A page the browser could not store stays in the machine.
+    if (!save()) return;
+    // Taken out of the drawer, so it goes back there.
+    const kept: Sheet = { ...next, kept: true };
+    saveSheet(localStorage, kept);
+    change(kept, 'kept');
+  };
+
+  const change = (next: Sheet, fate: Fate) => {
+    const editor = view.current;
+    const sheetEl = carriage.current;
+    const moving = editor && sheetEl && stage.current?.changeSheet(fate, (g, above) => paintPage(g, editor, sheetEl, above));
+    if (!moving) sound.paper();
     if (next.paper) setSettings((now) => ({ ...now, paper: next.paper! }));
     setSheet(next);
   };
 
   const newSheet = () => {
     if (!view.current?.state.doc.toString().trim()) return refocus();
-    swap(blankSheet());
+    const page = snapshot();
+    const next = blankSheet();
+    const keeps = settings.keep || page.kept;
+    clearTimeout(saving.current);
+    if (keeps) {
+      if (!saveSheet(localStorage, { ...page, kept: true })) {
+        dirty.current = true;
+        return void save();
+      }
+      say('Kept in the drawer.');
+    } else {
+      removeSheet(localStorage, page.id);
+      setNotice('');
+      setThrown(page);
+      setTimeout(() => setThrown((now) => (now === page ? null : now)), 10_000);
+    }
+    dirty.current = false;
+    // Remember that the machine now holds a blank page.
+    saveSheet(localStorage, next);
+    change(next, keeps ? 'kept' : 'thrown');
+  };
+
+  const takeBack = () => {
+    if (!thrown) return;
+    if (!saveSheet(localStorage, { ...thrown, kept: true })) return say('This page could not be saved in the browser.');
+    // The page in the machine is still the current one.
+    saveSheet(localStorage, snapshot());
+    setThrown(null);
+    say('Kept in the drawer.');
+    refocus();
   };
 
   const saveFile = () => {
@@ -659,7 +742,11 @@ export default function Daktilo() {
       </nav>
 
       <p className="notice" role="status">
-        {notice}
+        {notice || (thrown && (
+          <>
+            Page thrown away. <button onClick={takeBack}>Keep it after all</button>
+          </>
+        ))}
       </p>
 
       <Drawer
@@ -671,7 +758,7 @@ export default function Daktilo() {
           if (id !== sheet.id) return;
           dirty.current = false;
           clearTimeout(saving.current);
-          setSheet(blankSheet());
+          change(blankSheet(), 'thrown');
         }}
       />
       <Adjust

@@ -9,6 +9,8 @@ export interface Sheet {
   /** Letters that were typed over. */
   struck: Struck[];
   paper?: PaperId;
+  /** Put in the drawer on purpose. Such a page is never thrown away by starting a new one. */
+  kept?: true;
   updated: number;
 }
 
@@ -31,6 +33,7 @@ export function readSheet(store: Store, id: string): Sheet | null {
       text: raw.text,
       struck: Array.isArray(raw.struck) ? raw.struck : [],
       ...(isPaper(raw.paper) && { paper: raw.paper }),
+      ...(raw.kept === true && { kept: true as const }),
       updated: Number(raw.updated) || 0,
     };
   } catch {
@@ -55,8 +58,8 @@ export function saveSheet(store: Store, sheet: Sheet): boolean {
   try {
     if (sheet.text.trim() === '') store.removeItem(SHEET + sheet.id);
     else {
-      const { text, struck, paper, updated } = sheet;
-      store.setItem(SHEET + sheet.id, JSON.stringify({ text, struck, paper, updated }));
+      const { text, struck, paper, kept, updated } = sheet;
+      store.setItem(SHEET + sheet.id, JSON.stringify({ text, struck, paper, kept, updated }));
     }
     store.setItem(CURRENT, sheet.id);
     return true;

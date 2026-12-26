@@ -106,6 +106,10 @@
 /* While the desk is being set up, there is only the desk */
 .room[aria-busy], .room[data-opening] { background: #0c0908; }
 .carriage { transition: opacity 700ms; }
+/* A new sheet comes up from behind the roller, with whatever is written on it */
+.room[data-sheet] .carriage { transition: none; overflow-x: visible; overflow-y: clip; }
+.room[data-sheet="out"] .carriage { opacity: 0; }
+.room[data-sheet="in"] .paper { transform: translateY(var(--feed)); }
 .room[data-opening] :is(.carriage, .controls) { opacity: 0; transition: none; }
 .room[data-opening] :is(.carriage, .controls) * { pointer-events: none; }
 
@@ -148,6 +152,7 @@
   font-size: 16px;
   box-shadow: 0 4px 16px #0004;
 }
+.notice button { margin-left: 8px; min-height: 32px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .notice:empty { display: none; }
 
 .panel {

@@ -6,7 +6,7 @@ import { ARM, BONES, buildHand, GRASP } from './hand';
 import { KEY_ROWS, keyFor } from './keys';
 import { drawPaper, PAPERS, type PaperId } from './papers';
 import type { Desk } from './settings';
-import { impactSeconds, LEVER_SECONDS, type MachineId } from './sound';
+import { impactSeconds, LEVER_SECONDS, returnSeconds, type MachineId } from './sound';
 import { afterSip, FULL, isEmpty, leanFor, RIM, Tea, WALL, wallAt } from './tea';
 
 /*
@@ -38,6 +38,13 @@ const CUES: [at: number, cue: Cue][] = [
   [3.2, 'thud'], [4.3, 'clink'], [OPENING.pour, 'pour'], [OPENING.carriage[0], 'return'],
   ...Array.from({ length: FEEDS }, (_, i): [number, Cue] => [OPENING.sheet[0] + ((OPENING.sheet[1] - OPENING.sheet[0]) * i) / FEEDS, 'ratchet']),
 ];
+/** Changing the sheet, in seconds: the old one wound out and taken away, the new one wound in. */
+const CHANGE = { out: 0.5, kept: [0.45, 1.4], crumple: [0.45, 0.95], thrown: [0.95, 1.6], sheet: [1.25, 2.3], end: 2.35 } as const;
+const CHANGE_CLICKS = [0, 0.22, ...Array.from({ length: 5 }, (_, i) => CHANGE.sheet[0] + ((CHANGE.sheet[1] - CHANGE.sheet[0]) * i) / 5)];
+/** Paper below the line being written, still around the roller. */
+const TAIL = 2.6;
+export type Fate = 'kept' | 'thrown';
+
 /** Everything in its place. */
 const SET = { light: 1, machine: 1, tea: 1, sheet: 1, carriage: 1, near: 1 };
 
@@ -99,6 +106,8 @@ interface Callbacks {
   onPour(seconds: number): void;
   /** Something was put down, turned or poured while the desk is being set up. */
   onCue(cue: Cue): void;
+  /** The text has to follow a new sheet in: pixels it is still short of its place, 'out' while there is none, null when it is in. */
+  onFeed(short: number | 'out' | null): void;
   /** The desk is ready to write at. */
   onReady(): void;
 }
@@ -130,6 +139,9 @@ export class Stage {
   private spools: THREE.Object3D[] = [];
   private sheet!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private curl!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
+  /** The sheet on its way out. */
+  private leaving!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
+  private change: { t: number; rate: number; fate: Fate; height: number; carriage: number | null } | null = null;
   private bars!: THREE.InstancedMesh;
   private barPose: { at: THREE.Vector3; rest: THREE.Quaternion; hit: THREE.Quaternion }[] = [];
   private keys = new Map<string, Key>();
@@ -259,8 +271,131 @@ export class Stage {
 
   /** Somebody can't wait to write. */
   hurry() {
-    if (this.opening) this.opening.rate = 16;
+    const doing = this.opening ?? this.change;
+    if (!doing || doing.rate > 1) return;
+    doing.rate = 16;
     this.wake();
+  }
+
+  /**
+   * Take the sheet out and wind in another. `paint` copies the writing onto the one that leaves,
+   * given its height above the strike point. False when it should simply be swapped.
+   */
+  changeSheet(fate: Fate, paint: (g: CanvasRenderingContext2D, above: number) => void): boolean {
+    if (this.calm.matches || this.opening) return false;
+    if (this.change) this.endChange();
+    const { size, sheet, leaving } = this;
+    const above = sheet.visible ? sheet.scale.y * size.scale : 0;
+    const height = above + TAIL * size.scale;
+    const ratio = Math.min(window.devicePixelRatio, 2);
+    const grain = sheet.material.map!;
+    const old = leaving.material.map;
+    leaving.material.map = canvasTexture(Math.round(PAPER_WIDTH * size.scale * ratio), Math.round(height * ratio), (g, _w, h) => {
+      // The same grain in the same place, so nothing shows when one sheet stands in for the other
+      const tile = 9 * size.scale * ratio;
+      const image = grain.image as HTMLCanvasElement;
+      const fibre = g.createPattern(image, 'repeat')!;
+      fibre.setTransform(new DOMMatrix([tile / image.width, 0, 0, tile / image.height, 0, above * ratio - (1 - grain.offset.y) * tile]));
+      g.fillStyle = fibre;
+      g.fillRect(0, 0, g.canvas.width, h);
+      g.scale(ratio, ratio);
+      paint(g, above);
+    });
+    old?.dispose();
+    this.change = { t: 0, rate: 1, fate, height: height / size.scale, carriage: null };
+    this.flatten();
+    this.on.onFeed('out');
+    this.wake();
+    return true;
+  }
+
+  private endChange() {
+    const { change } = this;
+    if (!change) return;
+    this.change = null;
+    this.leaving.visible = false;
+    this.on.onFeed(null);
+    if (change.carriage === null || change.carriage === this.shift.value) return;
+    const travel = change.carriage - this.shift.value;
+    // Back to the margin by the lever; towards the end of a line it is just pushed along.
+    if (travel > 0 && change.rate === 1) {
+      const seconds = returnSeconds(Math.min(1, (travel / this.size.scale / PAPER_WIDTH) * 1.2));
+      this.on.onCue('return');
+      this.pullLever(seconds);
+      this.moveCarriage(change.carriage, 'return', seconds);
+    } else this.moveCarriage(change.carriage, 'slide', change.rate > 1 ? 0.1 : 0.28);
+  }
+
+  private advanceChange(dt: number) {
+    const { change } = this;
+    if (!change) return;
+    const before = change.t;
+    change.t += dt * change.rate;
+    if (change.rate === 1) for (const at of CHANGE_CLICKS) if ((at >= before || before === 0) && at < change.t) this.on.onCue('ratchet');
+    if (change.t >= CHANGE.end) this.endChange();
+    else this.poseLeaving();
+  }
+
+  /** The old sheet: out of the roller, then off to the drawer or crumpled up and thrown. */
+  private poseLeaving() {
+    const { leaving, size } = this;
+    const { t, fate, height } = this.change!;
+    const { smootherstep, smoothstep, clamp } = THREE.MathUtils;
+    const part = ([from, to]: readonly [number, number]) => clamp((t - from) / (to - from), 0, 1);
+    // Two turns of the knob, then it comes free
+    const turns = clamp(t / CHANGE.out, 0, 1) * 2;
+    const out = (Math.floor(turns) + smootherstep(turns % 1, 0, 0.8)) / 2;
+    const above = height - TAIL * (1 - out);
+    const map = leaving.material.map!;
+    leaving.visible = t < (fate === 'kept' ? CHANGE.kept[1] : CHANGE.thrown[1]);
+    leaving.scale.set(1, above, 1);
+    map.repeat.y = above / height;
+    map.offset.y = 1 - above / height;
+    leaving.rotation.set(-TILT, 0, 0);
+    leaving.position.copy(UP).multiplyScalar(above / 2).addScaledVector(OUT, 0.02);
+    const left = -(size.width / 2 / size.scale) - this.carriage.position.x - this.place.x / size.scale;
+    if (fate === 'kept') {
+      const p = part(CHANGE.kept);
+      const go = p * p * (1.6 - 0.6 * p);
+      leaving.position.addScaledVector(UP, go * ((this.strikeY + this.place.y) / size.scale + 4)).addScaledVector(OUT, Math.sin(p * Math.PI) * 2.5);
+      leaving.position.x += go * (left + 2) * 0.8;
+      leaving.rotateZ(0.32 * go);
+      return;
+    }
+    const crush = part(CHANGE.crumple);
+    this.crumple(smoothstep(crush, 0, 1), above);
+    const p = part(CHANGE.thrown);
+    const wide = size.width / size.scale;
+    leaving.position.x += p * (left + wide + 6);
+    leaving.position.addScaledVector(UP, Math.sin(p * Math.PI * 0.8) * 3 + smoothstep(crush, 0, 1) * Math.min(0, 6 - above / 2)).addScaledVector(OUT, crush * 2.5 + p * 4);
+    leaving.rotateX(p * 5);
+    leaving.rotateZ(-p * 6);
+  }
+
+  private flatten() {
+    this.crumple(0, 1);
+  }
+
+  /** Gather a flat sheet into a creased ball: k from 0 to 1, for a sheet drawn `tall` units high. */
+  private crumple(k: number, tall: number) {
+    const { geometry } = this.leaving;
+    const { position, uv } = geometry.attributes;
+    const crease = Math.sin(k * Math.PI);
+    for (let i = 0; i < position.count; i++) {
+      const u = uv.getX(i);
+      const v = uv.getY(i);
+      // Every corner of the mesh is pushed its own way, the same one every frame: flat facets, sharp creases
+      const [a, b, c] = [1, 2, 3].map((n) => { const h = Math.sin(i * 12.9898 * n + n * 78.233) * 43758.5453; return h - Math.floor(h); });
+      const r = 1.9 + a * 0.95;
+      const round = (u - 0.5 + (b - 0.5) * 0.05) * Math.PI * 2;
+      const up = (v - 0.5 + (c - 0.5) * 0.05) * Math.PI;
+      const x = THREE.MathUtils.lerp((u - 0.5) * PAPER_WIDTH, Math.sin(round) * Math.cos(up) * r, k);
+      const y = THREE.MathUtils.lerp((v - 0.5) * tall, Math.sin(up) * r, k);
+      const z = Math.cos(round) * Math.cos(up) * r * k + (a - 0.5) * crease * 2.4;
+      position.setXYZ(i, x, y / tall, z);
+    }
+    position.needsUpdate = true;
+    geometry.computeBoundingSphere();
   }
 
   // ---- What the page tells the machine -------------------------------------------------
@@ -303,14 +438,11 @@ export class Stage {
     const { t } = this.opening;
     const { smootherstep, clamp } = THREE.MathUtils;
     const part = ([from, to]: readonly [number, number]) => clamp((t - from) / (to - from), 0, 1);
-    // Paper goes in by turns of the knob, with a new grip between them.
-    const turns = part(OPENING.sheet) * FEEDS;
-    const turn = Math.floor(turns);
     return {
       light: smootherstep(t, ...OPENING.light),
       machine: part(OPENING.machine),
       tea: 1 - (1 - part(OPENING.tea)) ** 3,
-      sheet: Math.min(1, (turn + smootherstep(turns - turn, 0, 0.75)) / FEEDS),
+      sheet: woundIn(t, OPENING.sheet, FEEDS),
       carriage: smootherstep(t, ...OPENING.carriage),
       near: smootherstep(t, 0, OPENING.end),
     };
@@ -386,6 +518,10 @@ export class Stage {
 
   moveCarriage(px: number, move: Move, seconds: number) {
     const { shift } = this;
+    if (this.change) {
+      this.change.carriage = px;
+      return;
+    }
     this.escape = null;
     shift.from = shift.value;
     shift.to = px;
@@ -397,7 +533,7 @@ export class Stage {
 
   /** Advance one space the way the escapement does, timed by the last key struck. */
   advance(px: number) {
-    if (this.calm.matches) return this.moveCarriage(px, 'step', 0);
+    if (this.calm.matches || this.change) return this.moveCarriage(px, 'step', 0);
     const base = this.escape?.to ?? this.shift.to;
     this.escape = { base, slip: base + (px - base) * 0.22, to: px };
     this.shift.to = px;
@@ -503,8 +639,10 @@ export class Stage {
     this.now = this.clock();
     const { now, size, shift, point } = this;
     this.advanceOpening(dt);
-    const set = this.stageOpening();
-    let busy = this.opening !== null;
+    this.advanceChange(dt);
+    const { change } = this;
+    const set = change ? { ...SET, sheet: woundIn(change.t, CHANGE.sheet, 5) } : this.stageOpening();
+    let busy = this.opening !== null || change !== null;
     if (this.opening) this.light(set.light);
     const settle = (from: number, to: number, rate: number, close: number) => {
       const next = damp(from, to, rate, dt);
@@ -553,8 +691,11 @@ export class Stage {
 
     // Roller, lever, guide
     // The sheet can't slip on the rubber, so the roller turns exactly as far as it is fed.
-    const rise = this.rise * set.sheet;
-    this.curl.visible = rise > 0;
+    const full = Math.min(this.rise, this.strikeY + offset.y + 60);
+    const short = full * (1 - set.sheet);
+    const rise = this.rise - short;
+    this.curl.visible = full > short || (change !== null && change.t < CHANGE.out);
+    if (change && set.sheet > 0) this.on.onFeed(short);
     this.roller.rotation.x = -((rise / size.scale / ROLLER) % (Math.PI * 2));
     const pulled = now - this.pull.start;
     const stop = LEVER_SECONDS + this.pull.slide;
@@ -602,14 +743,14 @@ export class Stage {
     // Sheet
     this.strikeY = settle(this.strikeY, size.strikeY, 9, 0.4);
     const strikeY = this.strikeY + offset.y;
-    const visible = Math.min(rise, strikeY + 60) / size.scale;
+    const visible = Math.max(0, Math.min(this.rise, strikeY + 60) - short) / size.scale;
     this.sheet.visible = visible > 0.01;
     this.sheet.scale.y = Math.max(0.01, visible);
     this.sheet.position.copy(UP).multiplyScalar(visible / 2);
     const grain = this.sheet.material.map!;
     grain.repeat.set(PAPER_WIDTH / 9, visible / 9);
     grain.offset.y = -(rise / size.scale / 9) % 1;
-    if (rise > strikeY + 60) grain.offset.y += (rise / size.scale - visible) / 9;
+    if (this.rise > strikeY + 60) grain.offset.y += (rise / size.scale - visible) / 9;
 
     this.aim(offset.x, strikeY, 1.5 - 0.5 * set.near);
     const drinking = this.moveTea();
@@ -1192,6 +1333,13 @@ export class Stage {
     this.curl = new THREE.Mesh(strip, plain);
     this.curl.receiveShadow = true;
     this.carriage.add(this.sheet, this.curl);
+
+    // Flat until it is crumpled, and built now so its shader is ready by then
+    const old = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide, flatShading: true, map: canvasTexture(4, 4, (g) => g.fillRect(0, 0, 4, 4)) });
+    this.leaving = new THREE.Mesh(new THREE.PlaneGeometry(PAPER_WIDTH, 1, 18, 16), old);
+    this.leaving.castShadow = this.leaving.receiveShadow = true;
+    this.leaving.visible = false;
+    this.carriage.add(this.leaving);
     this.setPaper('cream');
   }
 
@@ -1545,6 +1693,13 @@ function hull(points: { x: number; y: number }[]) {
     return out.slice(0, -1);
   };
   return [...half(sorted), ...half(sorted.reverse())];
+}
+
+/** Paper goes in by turns of the knob, with a new grip between them. */
+function woundIn(t: number, [from, to]: readonly [number, number], grips: number) {
+  const turns = THREE.MathUtils.clamp((t - from) / (to - from), 0, 1) * grips;
+  const turn = Math.floor(turns);
+  return Math.min(1, (turn + THREE.MathUtils.smootherstep(turns - turn, 0, 0.75)) / grips);
 }
 
 function canvasTexture(width: number, height: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void, colour = true) {

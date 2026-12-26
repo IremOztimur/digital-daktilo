@@ -77,6 +77,17 @@ test('sheets survive a round trip, blank ones are not kept', () => {
   assert.equal(listSheets(store).length, 0);
 });
 
+test('a page put away stays marked as kept, and a blank one can be the current page', () => {
+  const store = memoryStore();
+  const kept = { ...blankSheet(), text: 'letter', kept: true as const };
+  const next = blankSheet();
+  saveSheet(store, kept);
+  assert.equal(listSheets(store)[0].kept, true);
+  saveSheet(store, next);
+  assert.equal(lastSheet(store).text, '');
+  assert.equal(listSheets(store).length, 1);
+});
+
 test('a full browser store is reported, not thrown', () => {
   const store = { ...memoryStore(), length: 0, setItem: () => { throw new Error('quota'); } };
   assert.equal(saveSheet(store, { ...blankSheet(), text: 'x' }), false);

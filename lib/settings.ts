@@ -15,6 +15,8 @@ export interface Settings {
   rain: boolean;
   /** Watch the desk being set up on every visit. */
   opening: boolean;
+  /** A finished page goes to the drawer. Otherwise a new sheet throws it away. */
+  keep: boolean;
 }
 
 const KEY = 'daktilo.settings';
@@ -32,6 +34,7 @@ export function loadSettings(): Settings {
     light: 'clock',
     rain: false,
     opening: true,
+    keep: true,
   };
   try {
     const kept = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };

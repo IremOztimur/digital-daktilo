@@ -12,6 +12,7 @@ A quiet typewriter for the browser. The strike point stays where it is and the p
 - Scroll to read back; the next key returns the paper to where you were. To write on an earlier line, turn the knob beside the roller, use the arrow keys or click the line.
 - Nothing can be copied or pasted. Every word on the page is typed there.
 - Three colour sets for the machine and four papers, under Adjust. Each paper comes with a short tip on when to use it. A sheet keeps its paper.
+- A new sheet is wound in while the finished one leaves for the drawer. Turn off "Keep finished pages in the drawer" in Adjust and it is crumpled up and thrown away instead, with ten seconds to change your mind.
 - Pages save as you type, in this browser only. Print them, send them or save them as Markdown.
 
 ```bash

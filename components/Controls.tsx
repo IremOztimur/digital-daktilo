@@ -174,6 +174,19 @@ export function Adjust({ settings, onChange, onTry, onTidy, onOpening, onClosed 
         />
       </label>
       <div className="desk">
+        <label className="switch">
+          <input type="checkbox" checked={settings.keep} onChange={(e) => onChange({ keep: e.target.checked })} />
+          <span>Keep finished pages in the drawer</span>
+        </label>
+        <p>
+          <small>
+            {settings.keep
+              ? 'New sheet puts the page away in the drawer.'
+              : 'New sheet throws the page away. You have ten seconds to take it back. Pages already in the drawer stay there.'}
+          </small>
+        </p>
+      </div>
+      <div className="desk">
         <p>Drag the machine or the tea to move it. Click the tea to take a sip. To go back up the page, turn the knob beside the roller or use the arrow keys.</p>
         <button onClick={onTidy}>Put everything back</button>
       </div>
