@@ -5,9 +5,14 @@
   --ink: #23252b;
 }
 
-[data-machine="pistachio"] { --body: #9dbb9f; --body-light: #bcd2b8; --body-dark: #6d8f78; }
-[data-machine="brick"] { --body: #b5442f; --body-light: #cf6047; --body-dark: #7f2b20; }
-[data-machine="midnight"] { --body: #35425c; --body-light: #4d5d7c; --body-dark: #202a3f; }
+[data-machine="pistachio"] { --body: #9dbb9f; --body-light: #bcd2b8; --body-dark: #6d8f78; --key: #1d3029; --metal: #c3c7c8; }
+[data-machine="brick"] { --body: #b5442f; --body-light: #cf6047; --body-dark: #7f2b20; --key: #1d1917; --metal: #a9a5a0; }
+[data-machine="midnight"] { --body: #35425c; --body-light: #4d5d7c; --body-dark: #202a3f; --key: #e2dcc8; --metal: #cda45a; }
+
+[data-paper="cream"] { --paper: #f3e2c4; }
+[data-paper="white"] { --paper: #f9f9f6; }
+[data-paper="kraft"] { --paper: #d3b286; --faint: #4c4336; }
+[data-paper="onionskin"] { --paper: #dee8f1; }
 
 .room {
   --h: 100dvh;
@@ -81,7 +86,7 @@
 }
 .room[data-flat] .cm-content { background: var(--paper); }
 .paper .cm-line { padding: 0; }
-.paper .cm-placeholder { color: #6a675f; }
+.paper .cm-placeholder { color: var(--faint, #615e56); }
 .paper ::selection { background: #d9b75f80; }
 
 /* Ribbon ink: small, permanent differences between letters */
@@ -98,7 +103,7 @@
 @keyframes land { from { opacity: 0; } }
 .struck::after { content: attr(data-over); position: absolute; left: 0; bottom: 0; line-height: 1; text-indent: 0; }
 
-/* Controls leave while you write */
+/* The controls leave while you write */
 .controls {
   position: absolute;
   top: 0;
@@ -169,7 +174,15 @@
   height: 20px;
   border-radius: 7px 7px 3px 3px;
   background: linear-gradient(var(--body-light), var(--body) 40%, var(--body-dark));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
 }
+.swatch i { width: 8px; height: 8px; border: 1.5px solid var(--metal); border-radius: 50%; background: var(--key); }
+.paper-chip { width: 34px; height: 24px; background: var(--paper); box-shadow: 0 1px 3px #0006; }
+.paper-tip { margin-top: 8px; font-size: 15px; }
+.paper-tip a { text-decoration: underline; text-underline-offset: 2px; }
 .volume { display: block; }
 .volume input { width: 100%; }
 .switch { margin: 10px 0 18px; }

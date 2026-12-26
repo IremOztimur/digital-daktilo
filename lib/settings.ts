@@ -1,7 +1,10 @@
+import { isPaper, type PaperId } from './papers.ts';
 import type { MachineId } from './sound.ts';
 
 export interface Settings {
   machine: MachineId;
+  /** What the next sheet will be. A sheet already started keeps its own. */
+  paper: PaperId;
   /** 1 fills the window comfortably. */
   size: number;
   volume: number;
@@ -18,6 +21,7 @@ export function loadSettings(): Settings {
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const defaults: Settings = {
     machine: 'pistachio',
+    paper: 'cream',
     size: 1,
     volume: 0.5,
     carriage: calm ? 'still' : 'moves',
@@ -27,7 +31,8 @@ export function loadSettings(): Settings {
     rain: false,
   };
   try {
-    return { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    const kept = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    return isPaper(kept.paper) ? kept : { ...kept, paper: defaults.paper };
   } catch {
     return defaults;
   }

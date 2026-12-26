@@ -6,10 +6,8 @@ import { strikeOver } from './ink.ts';
  * two others: a key either prints on bare paper or prints on top of what is already there.
  */
 
-/** The key behind a change. Nothing else is allowed to touch the page. */
+/** The key behind a change. Nothing else is allowed to touch the page, and that includes pasting. */
 export const keystroke = Annotation.define<string>();
-/** Text brought in from elsewhere, always added after everything written so far. */
-export const fed = Annotation.define<boolean>();
 
 /** What one key does with the caret where it is. */
 export function strikeKey(state: EditorState, char: string): TransactionSpec {
@@ -44,12 +42,6 @@ export function backKey(state: EditorState, rowStart: number): TransactionSpec |
   return { selection: { anchor: pos - (pair ? 2 : 1) }, userEvent: 'select.back' };
 }
 
-export function feedText(state: EditorState, text: string): TransactionSpec {
-  const insert = state.toText(text);
-  const end = state.doc.length;
-  return { changes: { from: end, insert }, selection: { anchor: end + insert.length }, annotations: fed.of(true), userEvent: 'input.paste' };
-}
-
 /** Accents typed with a dead key arrive as a letter that is replaced a moment later. */
 export function sameLetter(before: string, after: string) {
   const plain = (s: string) => s.normalize('NFD')[0]?.toLocaleLowerCase('tr');
@@ -59,6 +51,6 @@ export function sameLetter(before: string, after: string) {
 /** Whatever a shortcut, a menu or the browser tries, written text is not removed. */
 export function permanentInk(): Extension {
   return EditorState.changeFilter.of(
-    (tr) => tr.annotation(keystroke) !== undefined || tr.annotation(fed) === true || tr.isUserEvent('input.type.compose'),
+    (tr) => tr.annotation(keystroke) !== undefined || tr.isUserEvent('input.type.compose'),
   );
 }

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { PAPERS, type PaperId } from '@/lib/papers';
 import type { Settings } from '@/lib/settings';
 import { listSheets, removeSheet, sheetTitle, type Sheet } from '@/lib/sheets';
 import type { MachineId } from '@/lib/sound';
@@ -107,6 +108,8 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
     );
   }
 
+  const paper = PAPERS[settings.paper];
+
   return (
     <aside
       id="adjust"
@@ -117,7 +120,7 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
     >
       <h2>Adjust</h2>
       <fieldset>
-        <legend>Machine</legend>
+        <legend>Colour set</legend>
         {MACHINES.map(({ id, name, note }) => (
           <label key={id} className="machine-choice" data-machine={id}>
             <input
@@ -129,12 +132,34 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
                 onTry();
               }}
             />
-            <span className="swatch" />
+            <span className="swatch">
+              <i />
+              <i />
+              <i />
+            </span>
             <span>
               {name} <small>{note}</small>
             </span>
           </label>
         ))}
+      </fieldset>
+      <fieldset>
+        <legend>Paper</legend>
+        {(Object.keys(PAPERS) as PaperId[]).map((id) => (
+          <label key={id} className="machine-choice" data-paper={id}>
+            <input type="radio" name="paper" checked={settings.paper === id} onChange={() => onChange({ paper: id })} />
+            <span className="paper-chip" />
+            <span>
+              {PAPERS[id].name} <small>{PAPERS[id].use}</small>
+            </span>
+          </label>
+        ))}
+        <p className="paper-tip" aria-live="polite">
+          {paper.tip}{' '}
+          <a href={paper.source.url} target="_blank" rel="noreferrer">
+            {paper.source.label}
+          </a>
+        </p>
       </fieldset>
       <label className="volume">
         <span>Size</span>
@@ -187,7 +212,7 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
       </label>
       <p className="credit">
         You are hearing an Erika 5 from 1940, <a href="https://commons.wikimedia.org/wiki/File:WWS_Typewriter.ogg" target="_blank" rel="noreferrer">recorded</a> by
-        Konrad Gutkowski for Work With Sounds (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), cut and filtered.
+        Konrad Gutkowski for Work With Sounds (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), cut and filtered. The tea is drunk by RyanKingArt and OwlStorm on Freesound (CC0).
       </p>
     </aside>
   );

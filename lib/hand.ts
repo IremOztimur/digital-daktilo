@@ -80,8 +80,18 @@ function skin(cell: number) {
   const [nx, ny, nz] = [n.x + 1, n.y + 1, n.z + 1];
   const { min } = box;
   const field = new Float32Array(nx * ny * nz);
-  for (let k = 0, i = 0; k < nz; k++)
-    for (let j = 0; j < ny; j++) for (let h = 0; h < nx; h++) field[i++] = flesh(min.x + h * cell, min.y + j * cell, min.z + k * cell);
+  // Most of the box is far from the skin. One look at the middle of a block settles all of it.
+  const block = 5;
+  const far = (block / 2) * cell * Math.sqrt(3) + 0.3;
+  for (let k0 = 0; k0 < nz; k0 += block)
+    for (let j0 = 0; j0 < ny; j0 += block)
+      for (let h0 = 0; h0 < nx; h0 += block) {
+        const middle = flesh(min.x + (h0 + 2) * cell, min.y + (j0 + 2) * cell, min.z + (k0 + 2) * cell);
+        for (let k = k0; k < Math.min(nz, k0 + block); k++)
+          for (let j = j0; j < Math.min(ny, j0 + block); j++)
+            for (let h = h0; h < Math.min(nx, h0 + block); h++)
+              field[h + j * nx + k * nx * ny] = Math.abs(middle) > far ? middle : flesh(min.x + h * cell, min.y + j * cell, min.z + k * cell);
+      }
 
   const stride = [1, nx, nx * ny];
   const vertex = new Int32Array(field.length).fill(-1);
@@ -153,13 +163,20 @@ function skin(cell: number) {
 
 export function buildHand(): THREE.Group {
   const hand = new THREE.Group();
-  const add = (geometry: THREE.BufferGeometry, material: THREE.Material) => {
-    const mesh = new THREE.Mesh(geometry, material);
+  // Everything is coloured by vertex, so skin, nails and wool share one shader. The first reach
+  // for the glass must not have to wait for three.
+  const add = (geometry: THREE.BufferGeometry, roughness: number, colour?: string) => {
+    if (colour) {
+      const { r, g, b } = new THREE.Color(colour);
+      const count = geometry.attributes.position.count;
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(Array.from({ length: count }, () => [r, g, b]).flat(), 3));
+    }
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness }));
     mesh.castShadow = mesh.receiveShadow = true;
     hand.add(mesh);
     return mesh;
   };
-  add(skin(0.15), new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, sheen: 0.25, sheenColor: '#d98a6c', sheenRoughness: 0.5 }));
+  add(skin(0.15), 0.6);
 
   const nails = [...FINGERS, THUMB_BONES].map((bones) => {
     const { a, b, rb } = bones[bones.length - 1];
@@ -170,20 +187,20 @@ export function buildHand(): THREE.Group {
     turn.setPosition(b.clone().addScaledVector(along, rb * 0.2).addScaledVector(out, rb * 0.86));
     return new THREE.SphereGeometry(1, 20, 12).scale(rb * 0.72, rb * 0.16, rb * 0.6).applyMatrix4(turn);
   });
-  add(BufferGeometryUtils.mergeGeometries(nails), new THREE.MeshPhysicalMaterial({ color: '#d9a58d', roughness: 0.32, clearcoat: 0.3 }));
+  add(BufferGeometryUtils.mergeGeometries(nails), 0.3, '#d9a58d');
   nails.forEach((g) => g.dispose());
 
   // A wool jumper, with a ribbed cuff
-  const wool = new THREE.MeshStandardMaterial({ color: '#3f4a4c', roughness: 1 });
+  const wool = '#3f4a4c';
   const length = SLEEVE.a.distanceTo(SLEEVE.b);
   const upright = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), ARM);
-  const arm = add(new THREE.CylinderGeometry(SLEEVE.rb, SLEEVE.ra, length, 40, 1, true).translate(0, length / 2 + 0.9, 0), wool);
+  const arm = add(new THREE.CylinderGeometry(SLEEVE.rb, SLEEVE.ra, length, 40, 1, true).translate(0, length / 2 + 0.9, 0), 1, wool);
   const ribs: THREE.BufferGeometry[] = [new THREE.CylinderGeometry(1.36, 1.3, 1.5, 48, 1, true).translate(0, 0.6, 0), new THREE.TorusGeometry(1.24, 0.12, 10, 48).rotateX(Math.PI / 2).translate(0, -0.12, 0)];
   for (let i = 0; i < 26; i++) {
     const turn = (i / 26) * Math.PI * 2;
     ribs.push(new THREE.CapsuleGeometry(0.1, 1.3, 4, 8).translate(Math.cos(turn) * 1.33, 0.55, Math.sin(turn) * 1.33));
   }
-  const cuff = add(BufferGeometryUtils.mergeGeometries(ribs), wool);
+  const cuff = add(BufferGeometryUtils.mergeGeometries(ribs), 1, wool);
   ribs.forEach((g) => g.dispose());
   for (const part of [arm, cuff]) {
     part.position.copy(SLEEVE.a);

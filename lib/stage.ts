@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { ARM, BONES, buildHand, GRASP } from './hand';
 import { KEY_ROWS, keyFor } from './keys';
+import { drawPaper, PAPERS, type PaperId } from './papers';
 import type { Desk } from './settings';
 import { impactSeconds, LEVER_SECONDS, type MachineId } from './sound';
 import { afterSip, FULL, isEmpty, leanFor, RIM, Tea, WALL, wallAt } from './tea';
@@ -30,10 +31,11 @@ const POUR_SECONDS = 1.7;
 /** Places for the tea, as shares of the window, in order of preference. */
 const TEA_SPOTS = [[0.135, 0.36], [0.865, 0.36], [0.13, 0.86], [0.87, 0.86]];
 
-const PAINT: Record<MachineId, { body: string; key: string; legend: string }> = {
-  pistachio: { body: '#7f9f8b', key: '#1d3029', legend: '#eef0dc' },
-  brick: { body: '#96291c', key: '#1d1917', legend: '#f3e9da' },
-  midnight: { body: '#24324f', key: '#e2dcc8', legend: '#28324a' },
+/** A colour set dresses the whole machine: case, keys and letters, bright metal, and the ribbon's second colour. */
+const PAINT: Record<MachineId, { body: string; key: string; legend: string; metal: string; ribbon: string }> = {
+  pistachio: { body: '#7f9f8b', key: '#1d3029', legend: '#eef0dc', metal: '#c3c7c8', ribbon: '#8f1d16' },
+  brick: { body: '#96291c', key: '#1d1917', legend: '#f3e9da', metal: '#a9a5a0', ribbon: '#d8c9a8' },
+  midnight: { body: '#24324f', key: '#e2dcc8', legend: '#28324a', metal: '#cda45a', ribbon: '#2f5a9a' },
 };
 
 export type Move = 'step' | 'slide' | 'return';
@@ -108,7 +110,7 @@ export class Stage {
   private vibrator = new THREE.Group();
   private spools: THREE.Object3D[] = [];
   private sheet!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
-  private curl!: THREE.Mesh;
+  private curl!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private bars!: THREE.InstancedMesh;
   private barPose: { at: THREE.Vector3; rest: THREE.Quaternion; hit: THREE.Quaternion }[] = [];
   private keys = new Map<string, Key>();
@@ -132,7 +134,7 @@ export class Stage {
   private stream!: THREE.Mesh;
   private hand: THREE.Group | null = null;
   private level = FULL;
-  private sip: { start: number; from: number; to: number } | null = null;
+  private sip: { start: number; from: number; to: number; side: number; far: number } | null = null;
   /** When the last pour began, until the glass is full. */
   private refill: number | null = null;
   private teaTo = new THREE.Vector2();
@@ -201,27 +203,44 @@ export class Stage {
     this.scene.add(this.room, this.machine, this.carriage);
     this.listen();
     // Skinning the hand takes a moment; do it once the first page is up.
-    setTimeout(() => !this.listeners.signal.aborted && this.readyHand(), 1500);
+    const soon = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1200));
+    soon(() => !this.listeners.signal.aborted && this.readyHand(), { timeout: 2500 });
     void this.drawLettering();
   }
 
   // ---- What the page tells the machine -------------------------------------------------
 
   setLook(machine: MachineId, lamp: boolean) {
+    const relit = this.look.lamp !== lamp;
     this.look = { machine, lamp };
     const paint = PAINT[machine];
     this.bodyPaint.color.set(paint.body);
     this.keyPaint.color.set(paint.key);
+    this.chrome.color.set(paint.metal);
+    this.accent.color.set(paint.ribbon);
     this.sun.intensity = lamp ? 0 : 2.5;
     this.lamp.intensity = lamp ? 3.4 : 0;
-    this.sun.castShadow = !lamp;
-    this.lamp.castShadow = lamp;
+    // A light that is off still costs every pixel, unless it is taken out.
+    this.sun.visible = this.sun.castShadow = !lamp;
+    this.lamp.visible = this.lamp.castShadow = lamp;
     this.casement.visible = !lamp;
     this.glow = lamp ? 0.4 : 0.75;
     this.sky.intensity = lamp ? 0.16 : 0.6;
     this.scene.environmentIntensity = lamp ? 0.14 : 0.36;
     this.scene.background = new THREE.Color(lamp ? '#14110f' : '#4a3527');
+    // The new light has to have been drawn once before shaders can be prepared for it.
+    if (relit && this.hand) setTimeout(() => !this.listeners.signal.aborted && void this.rehearse(), 300);
     void this.drawLettering();
+    this.wake();
+  }
+
+  setPaper(id: PaperId) {
+    const { material } = this.sheet;
+    if (material.name === id) return;
+    material.map?.dispose();
+    material.map = canvasTexture(512, 512, (g, w, h) => drawPaper(g, w, h, id));
+    material.name = id;
+    this.curl.material.color.set(`rgb(${PAPERS[id].tint.join(',')})`);
     this.wake();
   }
 
@@ -480,8 +499,6 @@ export class Stage {
     this.aim(offset.x, strikeY);
     const drinking = this.moveTea();
     if (drinking) busy = true;
-    // A moving hand fills the shadow map every frame; every other one looks the same and costs half.
-    this.renderer.shadowMap.autoUpdate = !drinking || !this.renderer.shadowMap.autoUpdate;
 
     this.renderer.render(this.scene, this.camera);
     this.drawNear(drinking && this.sip !== null);
@@ -594,8 +611,51 @@ export class Stage {
     if (this.hand) return this.hand;
     this.hand = buildHand();
     this.hand.visible = false;
+    this.hand.traverse(untouchable);
     this.cup.add(this.hand);
+    void this.rehearse();
     return this.hand;
+  }
+
+  /**
+   * Compile what has not been on stage yet (the hand, the pouring stream) in the background,
+   * for the screen and for the view through the tea. Otherwise the first reach freezes on it.
+   */
+  private async rehearse() {
+    const { renderer, scene, camera, listeners } = this;
+    await renderer.compileAsync(scene, camera);
+    if (listeners.signal.aborted) return;
+    const through = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType });
+    renderer.setRenderTarget(through);
+    const compiled = renderer.compileAsync(scene, camera);
+    renderer.setRenderTarget(null);
+    await compiled;
+    through.dispose();
+    const { hand } = this;
+    if (listeners.signal.aborted || !hand || this.sip) return;
+    // One real drawing, too small to see, puts the model on the graphics card.
+    hand.scale.setScalar(1e-4);
+    hand.position.set(0, 2, 0);
+    hand.visible = true;
+    this.wake();
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (!this.sip) hand.visible = false;
+    }));
+  }
+
+  /** Which hand takes the glass, and how far back it starts to be just out of the window. */
+  private wayIn() {
+    const { camera, size, tea } = this;
+    const home = tea.localToWorld(new THREE.Vector3(0, 2.8, 0));
+    const side = home.clone().project(camera).x > 0 ? -1 : 1;
+    const away = ARM.clone().setX(ARM.x * side);
+    const reach = 5 * TEA_SIZE * size.scale;
+    let far = 8;
+    for (; far < 60; far += 2) {
+      const p = home.clone().addScaledVector(away, far * TEA_SIZE).project(camera);
+      if (Math.abs(p.x) > 1 + (2 * reach) / size.width || p.y < -1 - (2 * reach) / size.height) break;
+    }
+    return { side, far };
   }
 
   private drink() {
@@ -606,11 +666,11 @@ export class Stage {
       this.on.onPour(this.calm.matches ? 0.5 : POUR_SECONDS);
     } else if (this.calm.matches) {
       this.level = afterSip(this.level);
-      this.on.onSip(0, 0.4, 0.8);
+      this.on.onSip(0, 1.3, 1.9);
     } else {
       this.readyHand();
-      this.sip = { start: now, from: this.level, to: afterSip(this.level) };
-      this.on.onSip(SIP.tip - 0.1, SIP.drain - 0.25, SIP.down);
+      this.sip = { start: now, from: this.level, to: afterSip(this.level), ...this.wayIn() };
+      this.on.onSip(SIP.tip - 0.1, SIP.drain + 0.3, SIP.down);
     }
     this.wake();
   }
@@ -636,7 +696,8 @@ export class Stage {
     if (sip) {
       const t = now - sip.start;
       const hand = this.readyHand();
-      const held = ramp(0, SIP.reach, t) * (1 - ramp(SIP.open, SIP.gone, t));
+      // Quick out of the sleeve, gentle at the glass
+      const held = (1 - (1 - Math.min(1, t / SIP.reach)) ** 2.4) * (1 - ramp(SIP.open, SIP.gone, t));
       const closed = ramp(SIP.reach * 0.55, SIP.grip, t) * (1 - ramp(SIP.down, SIP.open + 0.15, t));
       lifted = ramp(SIP.grip, SIP.lift, t) * (1 - ramp(SIP.level, SIP.down, t));
       const lean = ramp(SIP.lift - 0.35, SIP.tip, t) * (1 - ramp(SIP.drain, SIP.level + 0.15, t));
@@ -645,11 +706,12 @@ export class Stage {
       // Take it with the hand on that side of the machine.
       const { size, camera } = this;
       const home = this.tea.localToWorld(new THREE.Vector3(0, 0.36, 0));
-      const seen = home.clone().project(camera);
-      const side = seen.x > 0 ? -1 : 1;
-      hand.scale.x = side;
+      const { side, far } = sip;
+      hand.scale.set(side, 1, 1);
       hand.visible = held > 0;
-      hand.position.copy(ARM).multiplyScalar((1 - held) * 26).addScaledVector(GRASP, (1 - closed) * 2.6);
+      hand.position.copy(ARM).multiplyScalar((1 - held) * far).addScaledVector(GRASP, (1 - closed) * 2.6);
+      // Over the machine rather than through it, then down onto the glass
+      hand.position.y += Math.sin(Math.PI * Math.sqrt(1 - held)) * Math.min(5, far * 0.16);
       hand.position.x *= side;
 
       // To the mouth: low in view, nearly halfway to the eye
@@ -681,8 +743,15 @@ export class Stage {
    * would go behind the words. Its outline is copied from this frame onto a layer above them.
    */
   private drawNear(on: boolean) {
-    const { near, pen, canvas, camera, size } = this;
-    if (!on) {
+    const { near, pen, canvas, size } = this;
+    const shapes = on ? this.outline() : [];
+    // Only over the sheet are there any words to pass in front of.
+    const middle = size.width / 2 + this.shift.value + Math.round(this.place.x);
+    const [left, right] = [middle - (PAPER_WIDTH / 2) * size.scale, middle + (PAPER_WIDTH / 2) * size.scale];
+    const foot = this.strikeY + Math.round(this.place.y) + size.scale;
+    const covers = shapes.some((points) =>
+      points.some((p) => p.x > left) && points.some((p) => p.x < right) && points.some((p) => p.y < foot) && points.some((p) => p.y > foot - size.scale - this.rise));
+    if (!covers) {
       near.hidden = true;
       return;
     }
@@ -692,40 +761,59 @@ export class Stage {
     }
     near.hidden = false;
     const ratio = canvas.width / size.width;
-    const lens = (size.height * ratio) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
-    const put = (local: THREE.Vector3, frame: THREE.Object3D, radius: number) => {
-      const p = local.clone().applyMatrix4(frame.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
-      const depth = Math.max(1, -p.z);
-      return { x: canvas.width / 2 + (p.x * lens) / depth, y: canvas.height / 2 - (p.y * lens) / depth, r: (radius * TEA_SIZE * lens) / depth };
-    };
+    pen.setTransform(1, 0, 0, 1, 0, 0);
     pen.globalCompositeOperation = 'source-over';
     pen.clearRect(0, 0, near.width, near.height);
-    const hull = (points: { x: number; y: number }[]) => {
-      const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
-      const half = (list: typeof sorted) => {
-        const out: typeof sorted = [];
-        for (const p of list) {
-          while (out.length > 1) {
-            const [a, b] = out.slice(-2);
-            if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0) break;
-            out.pop();
-          }
-          out.push(p);
-        }
-        return out.slice(0, -1);
-      };
+    pen.setTransform(ratio, 0, 0, ratio, 0, 0);
+    for (const points of shapes) {
       pen.beginPath();
-      for (const p of [...half(sorted), ...half(sorted.reverse())]) pen.lineTo(p.x, p.y);
+      for (const p of points) pen.lineTo(p.x, p.y);
       pen.fill();
-    };
-    const circle = (c: { x: number; y: number; r: number }) =>
-      Array.from({ length: 20 }, (_, i) => ({ x: c.x + Math.cos(i * 0.31416) * c.r, y: c.y + Math.sin(i * 0.31416) * c.r }));
-    if (this.hand?.visible) for (const { a, b, ra, rb } of BONES) hull([...circle(put(a, this.hand, ra)), ...circle(put(b, this.hand, rb))]);
-    const ring = (y: number) =>
-      Array.from({ length: 24 }, (_, i) => put(new THREE.Vector3(Math.cos(i * 0.2618) * wallAt(y), y, Math.sin(i * 0.2618) * wallAt(y)), this.cup, 0));
-    for (let y = 0; y < RIM; y += RIM / 8) hull([...ring(y), ...ring(y + RIM / 8)]);
+    }
+    pen.setTransform(1, 0, 0, 1, 0, 0);
     pen.globalCompositeOperation = 'source-in';
     pen.drawImage(canvas, 0, 0);
+  }
+
+  /** Hand and glass as flat shapes in window pixels, without whatever is behind the sheet or the eye. */
+  private outline() {
+    const { camera, size, hand, cup } = this;
+    const lens = size.height / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    const eye = camera.position.dot(OUT);
+    // The sheet lies in the plane through the origin that faces the camera.
+    const ahead = (p: THREE.Vector3) => p.dot(OUT);
+    const put = (p: THREE.Vector3, radius: number) => {
+      const depth = eye - ahead(p);
+      const v = p.clone().applyMatrix4(camera.matrixWorldInverse);
+      return { x: size.width / 2 + (v.x * lens) / depth, y: size.height / 2 - (v.y * lens) / depth, r: (radius * TEA_SIZE * lens) / depth };
+    };
+    const circle = (p: THREE.Vector3, radius: number) => {
+      const c = put(p, radius);
+      return Array.from({ length: 20 }, (_, i) => ({ x: c.x + Math.cos(i * 0.31416) * c.r, y: c.y + Math.sin(i * 0.31416) * c.r }));
+    };
+    const shapes: { x: number; y: number }[][] = [];
+    if (hand?.visible) {
+      for (const bone of BONES) {
+        const [a, b] = [bone.a, bone.b].map((p) => p.clone().applyMatrix4(hand.matrixWorld));
+        const [from, to] = [ahead(a), ahead(b)];
+        // The part of the bone between the sheet and just short of the eye
+        const cut = [0, eye - 3].map((level) => (level - from) / (to - from));
+        const [t0, t1] = to > from ? cut : cut.reverse();
+        const [start, end] = [Math.max(0, t0), Math.min(1, t1)];
+        if (!(start < end)) continue;
+        const radius = (t: number) => THREE.MathUtils.lerp(bone.ra, bone.rb, t);
+        shapes.push(hull([...circle(a.clone().lerp(b, start), radius(start)), ...circle(a.clone().lerp(b, end), radius(end))]));
+      }
+    }
+    const ring = (y: number) =>
+      Array.from({ length: 24 }, (_, i) => new THREE.Vector3(Math.cos(i * 0.2618) * wallAt(y), y, Math.sin(i * 0.2618) * wallAt(y)).applyMatrix4(cup.matrixWorld))
+        .filter((p) => ahead(p) > 0)
+        .map((p) => put(p, 0));
+    for (let i = 0; i < 8; i++) {
+      const points = [...ring((RIM * i) / 8), ...ring((RIM * (i + 1)) / 8)];
+      if (points.length > 2) shapes.push(hull(points));
+    }
+    return shapes;
   }
 
   private poseBar(index: number, reach: number) {
@@ -751,6 +839,7 @@ export class Stage {
   private steel = new THREE.MeshStandardMaterial({ color: '#858b8e', metalness: 1, roughness: 0.42 });
   private rubber = new THREE.MeshStandardMaterial({ color: '#17181a', roughness: 0.72 });
   private dark = new THREE.MeshStandardMaterial({ color: '#0c0d0e', roughness: 0.9 });
+  private accent = new THREE.MeshStandardMaterial({ roughness: 0.95 });
 
   private buildRoom() {
     const wood = canvasTexture(1024, 1024, (g, w, h) => {
@@ -771,7 +860,8 @@ export class Stage {
     wood.repeat.set(2.4, 3.4);
     const desk = new THREE.Mesh(
       new THREE.PlaneGeometry(260, 260),
-      new THREE.MeshPhysicalMaterial({ map: wood, roughness: 0.55, clearcoat: 0.25, clearcoatRoughness: 0.5 }),
+      // The desk fills the window, so its material sets the price of a frame: no varnish layer.
+      new THREE.MeshStandardMaterial({ map: wood, roughness: 0.5 }),
     );
     desk.rotation.x = -Math.PI / 2;
     desk.position.set(0, DESK, -40);
@@ -912,7 +1002,9 @@ export class Stage {
     const grab = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.7, 5.4, 16).translate(0, 3, 0), unseen);
     const under = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 2.4, 0.9, 24).translate(0, 0.45, 0), unseen);
     tea.name = 'tea';
-    tea.add(pool, cup, spoon, grab, under);
+    tea.add(pool, cup, spoon);
+    tea.traverse(untouchable);
+    tea.add(grab, under);
     this.hot.push(tea);
     this.room.add(tea);
   }
@@ -966,23 +1058,7 @@ export class Stage {
     this.hot.push(this.lever);
 
     // The sheet: flat above the strike point, then around the roller
-    const grain = canvasTexture(512, 512, (g, w, h) => {
-      const image = g.createImageData(w, h);
-      for (let i = 0; i < image.data.length; i += 4) {
-        const v = 246 + (Math.random() - 0.5) * 11;
-        image.data.set([v, v - 1, v - 9, 255], i);
-      }
-      g.putImageData(image, 0, 0);
-      for (let i = 0; i < 260; i++) {
-        g.strokeStyle = `rgba(150,125,85,${Math.random() * 0.13})`;
-        g.beginPath();
-        const x = Math.random() * w, y = Math.random() * h, a = Math.random() * 7;
-        g.moveTo(x, y);
-        g.lineTo(x + Math.cos(a) * 9, y + Math.sin(a) * 9);
-        g.stroke();
-      }
-    });
-    const paper = new THREE.MeshStandardMaterial({ map: grain, roughness: 0.95, side: THREE.DoubleSide });
+    const paper = new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.DoubleSide });
     this.sheet = new THREE.Mesh(new THREE.PlaneGeometry(PAPER_WIDTH, 1), paper);
     this.sheet.rotation.x = -TILT;
     this.sheet.castShadow = this.sheet.receiveShadow = true;
@@ -999,6 +1075,7 @@ export class Stage {
     this.curl = new THREE.Mesh(strip, plain);
     this.curl.receiveShadow = true;
     this.carriage.add(this.sheet, this.curl);
+    this.setPaper('cream');
   }
 
   private buildMachine() {
@@ -1070,8 +1147,7 @@ export class Stage {
     notch.rotation.x = -TILT;
     notch.position.copy(UP).multiplyScalar(-0.5).addScaledVector(OUT, 0.32);
     const cloth = new THREE.MeshStandardMaterial({ color: '#111113', roughness: 0.95 });
-    const red = new THREE.MeshStandardMaterial({ color: '#8f1d16', roughness: 0.95 });
-    for (const [material, drop] of [[cloth, -0.78], [red, -1.03]] as const) {
+    for (const [material, drop] of [[cloth, -0.78], [this.accent, -1.03]] as const) {
       const band = this.solid(new THREE.BoxGeometry(2.7, 0.25, 0.03), material, this.vibrator);
       band.rotation.x = -TILT;
       band.position.copy(UP).multiplyScalar(drop).addScaledVector(OUT, 0.16);
@@ -1314,6 +1390,29 @@ export class Stage {
     window.addEventListener('pointercancel', up, { signal });
     this.canvas.addEventListener('webglcontextrestored', () => this.wake(), { signal });
   }
+}
+
+/** The pointer has its own simple shapes to find; testing thousands of triangles on every move is waste. */
+function untouchable(object: THREE.Object3D) {
+  object.raycast = () => {};
+}
+
+/** The outline around a set of points. */
+function hull(points: { x: number; y: number }[]) {
+  const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const half = (list: typeof sorted) => {
+    const out: typeof sorted = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(sorted), ...half(sorted.reverse())];
 }
 
 function canvasTexture(width: number, height: number, draw: (g: CanvasRenderingContext2D, w: number, h: number) => void, colour = true) {

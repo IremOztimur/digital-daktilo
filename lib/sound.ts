@@ -1,5 +1,6 @@
 import { keyFor, keyPosition } from './keys.ts';
 import { SAMPLES } from './samples.ts';
+import { TEA_SAMPLES } from './tea-samples.ts';
 
 export type MachineId = 'pistachio' | 'brick' | 'midnight';
 
@@ -96,12 +97,13 @@ interface Swell {
   q?: number;
 }
 
-const BANK = '/sounds/erika-5.flac';
+const FILES = ['/sounds/erika-5.flac', '/sounds/tea.flac'];
 
 export class DaktiloSound {
   private context: AudioContext | null = null;
-  private file: Promise<ArrayBuffer | null> | null = null;
-  private bank: AudioBuffer | null = null;
+  private files: Promise<ArrayBuffer | null>[] | null = null;
+  /** The machine, then the tea. */
+  private banks: (AudioBuffer | undefined)[] = [];
   private noise!: AudioBuffer;
   private master!: GainNode;
   private room!: GainNode;
@@ -114,11 +116,13 @@ export class DaktiloSound {
   private recent: Record<string, number[]> = {};
   private held = new Map<string, Strike>();
 
-  /** Fetch the recording early, so the first key already has its sound. */
+  /** Fetch the recordings early, so the first key already has its sound. */
   load() {
-    this.file ??= fetch(BANK)
-      .then((r) => (r.ok ? r.arrayBuffer() : null))
-      .catch(() => null);
+    this.files ??= FILES.map((file) =>
+      fetch(file)
+        .then((r) => (r.ok ? r.arrayBuffer() : null))
+        .catch(() => null),
+    );
   }
 
   /** Browsers only allow sound after a gesture, so everything is built on the first one. */
@@ -130,9 +134,11 @@ export class DaktiloSound {
     const context = new AudioContext({ latencyHint: 'interactive' });
     this.context = context;
     this.load();
-    void this.file!.then(async (data) => {
-      if (!data || this.context !== context) return;
-      this.bank = await context.decodeAudioData(data.slice(0));
+    this.files!.forEach((file, i) => {
+      void file.then(async (data) => {
+        if (!data || this.context !== context) return;
+        this.banks[i] = await context.decodeAudioData(data.slice(0));
+      });
     });
 
     this.master = context.createGain();
@@ -281,17 +287,13 @@ export class DaktiloSound {
   }
 
   /**
-   * A sip of tea: air over the rim, one small swallow, and the glass set back on the china.
+   * A sip of tea, a swallow, and the glass set back on the china: somebody really drinking tea.
    * Times are seconds from now, taken from the hand's own movement.
    */
   drink(sip: number, swallow: number, down: number) {
-    this.hiss({ at: sip, length: 0.42, from: 1500, to: 2600, gain: 0.035, q: 1.6 });
-    // The throat closes with a soft click and opens again lower: two short, falling notes.
-    const pitch = 0.94 + Math.random() * 0.12;
-    this.tone({ at: swallow, length: 0.075, from: 330 * pitch, to: 150 * pitch, gain: 0.2 });
-    this.hiss({ at: swallow + 0.01, length: 0.06, from: 700, to: 380, gain: 0.09, q: 2 });
-    this.tone({ at: swallow + 0.13, length: 0.11, from: 125 * pitch, to: 235 * pitch, gain: 0.17 });
-    this.hiss({ at: swallow + 0.2, length: 0.05, from: 520, to: 900, gain: 0.04, q: 2 });
+    const rate = 0.97 + Math.random() * 0.06;
+    this.play('sip', { gain: 0.8 + Math.random() * 0.25, rate, delay: sip });
+    this.play('swallow', { gain: 0.85 + Math.random() * 0.25, rate, delay: swallow });
     this.clink(down);
   }
 
@@ -359,7 +361,7 @@ export class DaktiloSound {
   dispose() {
     void this.context?.close();
     this.context = null;
-    this.bank = null;
+    this.banks = [];
     this.rainLevel = null;
   }
 
@@ -370,9 +372,10 @@ export class DaktiloSound {
   private play(name: string, { gain, rate = 1, cutoff = 18000, pan = 0, delay = 0, length }: PlayOptions) {
     if (this.volume === 0) return;
     this.wake();
-    const { context, bank } = this;
+    const { context } = this;
+    const bank = this.banks[name in TEA_SAMPLES ? 1 : 0];
     if (!context || !bank) return;
-    const takes = SAMPLES[name];
+    const takes = TEA_SAMPLES[name] ?? SAMPLES[name];
     const [start, full] = takes[takes.length > 1 ? pickTake(takes.length, (this.recent[name] ??= [])) : 0];
     const at = context.currentTime + delay;
     const run = Math.min(full, (length ?? Infinity) * rate);

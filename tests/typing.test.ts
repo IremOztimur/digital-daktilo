@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import { deleteCharBackward, deleteLine, standardKeymap } from '@codemirror/commands';
 import { EditorState, type TransactionSpec } from '@codemirror/state';
 import { ink, struckRanges } from '../lib/ink.ts';
-import { toMarkdown } from '../lib/sheets.ts';
+import { readSheet, saveSheet, toMarkdown } from '../lib/sheets.ts';
 import { afterSip, FULL, isEmpty, Tea } from '../lib/tea.ts';
-import { backKey, feedText, permanentInk, returnKey, sameLetter, strikeKey } from '../lib/typing.ts';
+import { backKey, permanentInk, returnKey, sameLetter, strikeKey } from '../lib/typing.ts';
 import { Vector3 } from 'three';
 
 const page = (doc: string, at = doc.length) =>
@@ -65,9 +65,9 @@ test('no command, cut or replacement gets past the ink', () => {
   assert.equal(now.doc.toString(), 'kalıcı');
 });
 
-test('pasted text goes after everything else', () => {
-  const state = page('one', 1);
-  assert.equal(state.update(feedText(state, ' two')).state.doc.toString(), 'one two');
+test('nothing can be pasted, not even on bare paper', () => {
+  const state = page('one');
+  assert.equal(state.update({ changes: { from: 3, insert: ' two' }, userEvent: 'input.paste' }).state.doc.toString(), 'one');
 });
 
 test('an accent may finish its own letter, not another', () => {
@@ -94,4 +94,19 @@ test('tea stays level when the glass leans', () => {
   const at = tea.geometry.attributes.position;
   const edge = Array.from({ length: 64 }, (_, c) => new Vector3().fromBufferAttribute(at, 1 + 22 * 64 + c).dot(up));
   assert.ok(Math.max(...edge) - Math.min(...edge) < 0.02);
+});
+
+test('a sheet keeps its paper, and an unknown one is ignored', () => {
+  const kept = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => kept.get(k) ?? null,
+    setItem: (k: string, v: string) => void kept.set(k, v),
+    removeItem: (k: string) => void kept.delete(k),
+    key: (i: number) => [...kept.keys()][i] ?? null,
+    get length() { return kept.size; },
+  };
+  saveSheet(store, { id: 'a', text: 'x', struck: [], paper: 'kraft', updated: 1 });
+  assert.equal(readSheet(store, 'a')?.paper, 'kraft');
+  store.setItem('daktilo.sheet.b', JSON.stringify({ text: 'y', paper: 'toString' }));
+  assert.equal(readSheet(store, 'b')?.paper, undefined);
 });

@@ -1,3 +1,5 @@
+import { isPaper, type PaperId } from './papers.ts';
+
 /** From, to, and the letters printed on top. Pages kept by older versions have no letters: those were x. */
 export type Struck = [from: number, to: number, over?: string];
 
@@ -6,6 +8,7 @@ export interface Sheet {
   text: string;
   /** Letters that were typed over. */
   struck: Struck[];
+  paper?: PaperId;
   updated: number;
 }
 
@@ -27,6 +30,7 @@ export function readSheet(store: Store, id: string): Sheet | null {
       id,
       text: raw.text,
       struck: Array.isArray(raw.struck) ? raw.struck : [],
+      ...(isPaper(raw.paper) && { paper: raw.paper }),
       updated: Number(raw.updated) || 0,
     };
   } catch {
@@ -51,8 +55,8 @@ export function saveSheet(store: Store, sheet: Sheet): boolean {
   try {
     if (sheet.text.trim() === '') store.removeItem(SHEET + sheet.id);
     else {
-      const { text, struck, updated } = sheet;
-      store.setItem(SHEET + sheet.id, JSON.stringify({ text, struck, updated }));
+      const { text, struck, paper, updated } = sheet;
+      store.setItem(SHEET + sheet.id, JSON.stringify({ text, struck, paper, updated }));
     }
     store.setItem(CURRENT, sheet.id);
     return true;

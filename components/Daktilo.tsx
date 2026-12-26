@@ -10,7 +10,7 @@ import { blankSheet, fileName, lastSheet, saveSheet, toMarkdown, type Sheet } fr
 import { keyFor } from '@/lib/keys';
 import { DaktiloSound, returnSeconds } from '@/lib/sound';
 import { Stage } from '@/lib/stage';
-import { backKey, feedText, keystroke, permanentInk, returnKey, sameLetter, strikeKey } from '@/lib/typing';
+import { backKey, keystroke, permanentInk, returnKey, sameLetter, strikeKey } from '@/lib/typing';
 import { Adjust, Drawer } from './Controls';
 import { LetterPanel } from './LetterPanel';
 
@@ -38,7 +38,10 @@ function isLampHour() {
 
 export default function Daktilo() {
   const [sheet, setSheet] = useState<Sheet>(() => lastSheet(localStorage));
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settings, setSettings] = useState<Settings>(() => {
+    const kept = loadSettings();
+    return { ...kept, paper: sheet.paper ?? kept.paper };
+  });
   const [lampHour, setLampHour] = useState(isLampHour);
   const [notice, setNotice] = useState('');
   const [flat, setFlat] = useState(false);
@@ -61,15 +64,17 @@ export default function Daktilo() {
   const place = useRef({ x: 0, column: 0 });
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
+  const latest = useRef(() => {});
 
   const snapshot = useCallback(
     (): Sheet => ({
       id: sheet.id,
       text: view.current?.state.doc.toString() ?? sheet.text,
       struck: view.current ? struckRanges(view.current.state) : sheet.struck,
+      paper: settings.paper,
       updated: Date.now(),
     }),
-    [sheet],
+    [sheet, settings.paper],
   );
 
   const save = useCallback(() => {
@@ -204,7 +209,6 @@ export default function Daktilo() {
         typed = 'char';
         press([...key].at(-1)!);
       } else if (tr.isUserEvent('select.back')) sound.back();
-      else if (tr.isUserEvent('input.paste')) sound.paper();
       else if (tr.isUserEvent('input.type.compose') && tr.docChanged) {
         typed = 'char';
         press(tr.newDoc.sliceString(tr.newSelection.main.head - 1, tr.newSelection.main.head));
@@ -213,10 +217,13 @@ export default function Daktilo() {
     return typed;
   });
 
+  const flush = useEffectEvent(() => save());
+  const keep = useCallback(() => latest.current(), []);
+
   const changed = useEffectEvent(() => {
     dirty.current = true;
     clearTimeout(saving.current);
-    saving.current = setTimeout(save, 500);
+    saving.current = setTimeout(keep, 500);
     if (room.current) room.current.dataset.writing = '';
   });
   const atMargin = useEffectEvent((text: string) => {
@@ -249,8 +256,6 @@ export default function Daktilo() {
     if (!atMargin(text)) type(editor, text);
     return true;
   });
-  const flush = useEffectEvent(() => save());
-
   const showSheet = useEffectEvent(() => {
     const editor = view.current;
     if (!editor) return;
@@ -275,6 +280,7 @@ export default function Daktilo() {
 
   const dress = useEffectEvent(() => {
     stage.current?.setLook(settings.machine, lamp);
+    stage.current?.setPaper(settings.paper);
     refit();
     showSheet();
   });
@@ -361,8 +367,21 @@ export default function Daktilo() {
     };
   }, [letGo, sound]);
 
+  const say = (message: string) => {
+    setNotice(message);
+    setTimeout(() => setNotice((now) => (now === message ? '' : now)), 2500);
+  };
+
+  const refused = useEffectEvent((e: Event) => {
+    e.preventDefault();
+    if (e.type === 'dragstart') return;
+    sound.locked();
+    say(e.type === 'copy' || e.type === 'cut' ? 'Pages can’t be copied from the machine.' : 'Every word here is typed.');
+  });
+
   // Wind the sheet into the machine.
   useEffect(() => {
+    const refuse = (e: Event) => (refused(e), true);
     const editor = new EditorView({
       parent: paper.current!,
       state: EditorState.create({
@@ -387,20 +406,16 @@ export default function Daktilo() {
               return true;
             },
             beforeinput: (e) => {
-              if (!e.inputType.startsWith('history')) return false;
+              if (!/^(history|insertFrom(Paste|Drop|Yank))/.test(e.inputType)) return false;
               e.preventDefault();
               return true;
             },
-            paste: (e, v) => {
-              e.preventDefault();
-              const text = e.clipboardData?.getData('text/plain');
-              if (text) v.dispatch(feedText(v.state, text));
-              return true;
-            },
-            drop: (e) => {
-              e.preventDefault();
-              return true;
-            },
+            // Words get here by being typed, and stay on the page they were typed on.
+            copy: refuse,
+            cut: refuse,
+            paste: refuse,
+            drop: refuse,
+            dragstart: refuse,
           }),
           EditorView.inputHandler.of((v, from, to, text) => typedIn(v, from, to, text)),
           placeholder('Begin anywhere.'),
@@ -449,6 +464,10 @@ export default function Daktilo() {
   }, [sheet]);
 
   useEffect(() => stage.current?.setLook(settings.machine, lamp), [settings.machine, lamp]);
+  useEffect(() => stage.current?.setPaper(settings.paper), [settings.paper]);
+  useEffect(() => {
+    latest.current = save;
+  }, [save]);
 
   useEffect(() => {
     storeSettings(settings);
@@ -510,6 +529,7 @@ export default function Daktilo() {
     if (next.id === sheet.id) return refocus();
     save();
     sound.paper();
+    if (next.paper) setSettings((now) => ({ ...now, paper: next.paper! }));
     setSheet(next);
   };
 
@@ -517,18 +537,6 @@ export default function Daktilo() {
     if (!view.current?.state.doc.toString().trim()) return refocus();
     swap(blankSheet());
   };
-
-  const say = (message: string) => {
-    setNotice(message);
-    setTimeout(() => setNotice((now) => (now === message ? '' : now)), 2500);
-    refocus();
-  };
-
-  const copy = () =>
-    navigator.clipboard.writeText(toMarkdown(snapshot())).then(
-      () => say('Copied.'),
-      () => say('The browser blocked copying. Select the text and copy it instead.'),
-    );
 
   const saveFile = () => {
     const page = snapshot();
@@ -546,6 +554,7 @@ export default function Daktilo() {
       ref={room}
       className="room"
       data-machine={settings.machine}
+      data-paper={settings.paper}
       data-light={lamp ? 'lamp' : 'day'}
       data-keys={settings.keys ? 'shown' : 'hidden'}
       data-flat={flat || undefined}
@@ -570,7 +579,6 @@ export default function Daktilo() {
         <button onClick={newSheet}>New sheet</button>
         <span className="gap" />
         <button popoverTarget="letter">Send</button>
-        <button onClick={copy}>Copy</button>
         <button onClick={saveFile}>Save file</button>
         <button onClick={() => window.print()}>Print</button>
         <button popoverTarget="adjust">Adjust</button>
@@ -594,7 +602,13 @@ export default function Daktilo() {
       />
       <Adjust
         settings={settings}
-        onChange={(patch) => setSettings((now) => ({ ...now, ...patch }))}
+        onChange={(patch) => {
+          setSettings((now) => ({ ...now, ...patch }));
+          if (!patch.paper) return;
+          sound.paper();
+          clearTimeout(saving.current);
+          dirty.current = !saveSheet(localStorage, { ...snapshot(), paper: patch.paper });
+        }}
         onTry={() => setTimeout(() => [0, 130, 290].forEach((ms, i) => setTimeout(() => press('dak'[i]), ms)))}
         onTidy={() => stage.current?.tidy()}
         onClosed={refocus}
