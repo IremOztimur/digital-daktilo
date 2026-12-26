@@ -163,12 +163,12 @@ export function Adjust({ settings, onChange, onTry, onTidy, onOpening, onClosed 
         </p>
       </fieldset>
       <label className="volume">
-        <span>Size</span>
+        <span>How close you sit</span>
         <input
           type="range"
-          min="0.7"
-          max="1.3"
-          step="0.05"
+          min="0.45"
+          max="1.5"
+          step="0.01"
           value={settings.size}
           onChange={(e) => onChange({ size: Number(e.target.value) })}
         />
@@ -187,7 +187,7 @@ export function Adjust({ settings, onChange, onTry, onTidy, onOpening, onClosed 
         </p>
       </div>
       <div className="desk">
-        <p>Drag the machine or the tea to move it. Click the tea to take a sip. To go back up the page, turn the knob beside the roller or use the arrow keys.</p>
+        <p>Pinch, or hold Ctrl and scroll, to move closer or further back. Drag the machine or the tea to move it. Click the tea to take a sip. To go back up the page, turn the knob beside the roller or use the arrow keys.</p>
         <button onClick={onTidy}>Put everything back</button>
       </div>
       <div className="desk">

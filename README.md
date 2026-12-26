@@ -8,6 +8,7 @@ A quiet typewriter for the browser. The strike point stays where it is and the p
 - Recorded sound, with a random but human velocity: harder strikes are louder, brighter and swing faster; little fingers and fast passages are softer; no recording repeats within the last few strikes.
 - A bell before the margin, and optional rain at the window.
 - Nothing can be erased. Backspace moves the carriage back one space; typing there prints on top of what was written.
+- Pinch, or hold Ctrl and scroll, to move the camera closer or further back. "Lean back" shows the whole desk; the next letter you type brings you back.
 - Drag the machine or the tea anywhere on the desk. Click the tea for a sip, and an empty glass to refill it.
 - Scroll to read back; the next key returns the paper to where you were. To write on an earlier line, turn the knob beside the roller, use the arrow keys or click the line.
 - Nothing can be copied or pasted. Every word on the page is typed there.

@@ -97,6 +97,10 @@ interface Callbacks {
   onKnob(lines: number): void;
   /** Carriage offset in CSS pixels, called in the same frame it is drawn. */
   onCarriage(px: number): void;
+  /** How much larger than laid out the text should look while the camera moves, in the same frame it is drawn. */
+  onZoom(k: number): void;
+  /** The camera has come closer. The text can be laid out at this size now. */
+  onCloser(): void;
   /** How far the machine is from its usual place, in CSS pixels, in the same frame it is drawn. */
   onPlace(x: number, y: number): void;
   /** Something was put down somewhere new. */
@@ -187,7 +191,11 @@ export class Stage {
   private look: { machine: MachineId; lamp: boolean } = { machine: 'pistachio', lamp: false };
   /** Lines the roller has been turned in the current drag. */
   private turned = 0;
-  private size = { width: 1, height: 1, scale: 1, strikeY: 0 };
+  /** `scale` is pixels per unit as seen now; `near` is how close the camera is, 1 being the usual seat. */
+  private size = { width: 1, height: 1, scale: 1, strikeY: 0, near: 1 };
+  /** The same as the text is laid out. While the camera moves the two differ by `zoom`. */
+  private laid = { scale: 1, near: 1 };
+  private zoom = { value: 1, to: 1 };
   private strikeY = 0;
   private shift = { value: 0, from: 0, to: 0, start: 0, time: 0, move: 'step' as Move };
   private point = { value: 0, to: 0 };
@@ -319,7 +327,7 @@ export class Stage {
     const travel = change.carriage - this.shift.value;
     // Back to the margin by the lever; towards the end of a line it is just pushed along.
     if (travel > 0 && change.rate === 1) {
-      const seconds = returnSeconds(Math.min(1, (travel / this.size.scale / PAPER_WIDTH) * 1.2));
+      const seconds = returnSeconds(Math.min(1, (travel / this.laid.scale / PAPER_WIDTH) * 1.2));
       this.on.onCue('return');
       this.pullLever(seconds);
       this.moveCarriage(change.carriage, 'return', seconds);
@@ -479,11 +487,31 @@ export class Stage {
   }
 
   /** `paperPx` is the width of the text sheet; everything else is scaled to match it. */
-  layout(width: number, height: number, strikeY: number, paperPx: number) {
+  layout(width: number, height: number, strikeY: number, paperPx: number, near: number, eased = false) {
     // A hidden page has no size, and nothing should be moved to fit it.
     if (!width || !height) return;
     const first = this.strikeY === 0;
-    this.size = { width, height, scale: paperPx / PAPER_WIDTH, strikeY };
+    const { zoom } = this;
+    const scale = paperPx / PAPER_WIDTH;
+    if (eased && !first) {
+      // The text changed size at once; the camera starts from where it was and glides there.
+      const ratio = scale / this.laid.scale;
+      zoom.value /= ratio;
+      zoom.to = 1;
+      const { shift, point, escape, change } = this;
+      for (const key of ['value', 'from', 'to'] as const) shift[key] *= ratio;
+      if (escape) for (const key of ['base', 'slip', 'to'] as const) escape[key] *= ratio;
+      if (change?.carriage) change.carriage *= ratio;
+      point.value *= ratio;
+      point.to *= ratio;
+      this.rise *= ratio;
+      this.on.onCarriage(shift.value);
+    }
+    this.laid = { scale, near };
+    // Judge what fits by where the camera is going to be.
+    this.size = { ...this.size, width, height, strikeY };
+    const seen = first ? scale : this.size.scale;
+    this.see(zoom.to);
     if (first || this.calm.matches) this.strikeY = strikeY;
     const ratio = Math.min(window.devicePixelRatio, 2);
     const drawn = this.renderer.getSize(new THREE.Vector2());
@@ -491,14 +519,39 @@ export class Stage {
       this.renderer.setPixelRatio(ratio);
       this.renderer.setSize(width, height, false);
     }
-    // On a phone the sheet may run off the sides, but the keyboard has to fit.
-    this.machine.scale.setScalar(Math.min(0.92, width / (24.5 * this.size.scale)));
-    if (this.drag && this.drag.what !== 'knob') return this.wake();
     const place = this.placeAt(this.place.share);
     if (first) Object.assign(this.place, place);
-    if (!this.teaMoved || !this.teaInView()) this.settleTea();
-    if (first) this.teaAt.copy(this.teaTo);
+    if (!this.drag || this.drag.what === 'knob') {
+      // Leaning back leaves the tea where it stands.
+      if ((!this.teaMoved && !eased) || !this.teaInView()) this.settleTea();
+      if (first) this.teaAt.copy(this.teaTo);
+    }
+    this.see(zoom.value);
+    // What stood on the desk stays there, however large it is seen.
+    if (!first) this.regard(seen);
     this.wake();
+  }
+
+  /** Move the camera until everything looks `k` times as large as the text is laid out. */
+  lean(k: number) {
+    this.zoom.to = k;
+    if (this.calm.matches) this.zoom.value = k;
+    this.wake();
+  }
+
+  private see(k: number) {
+    const { size, laid } = this;
+    size.scale = laid.scale * k;
+    size.near = laid.near * k;
+    // On a phone the sheet may run off the sides, but the keyboard has to fit.
+    this.machine.scale.setScalar(Math.min(0.92, size.width / (24.5 * size.scale)));
+  }
+
+  /** Follow a change of scale from `before` with everything kept in window pixels. */
+  private regard(before: number) {
+    this.place.x *= this.size.scale / before;
+    this.place.y *= this.size.scale / before;
+    this.on.onZoom(this.zoom.value);
   }
 
   /** Everything back where it belongs. */
@@ -651,6 +704,17 @@ export class Stage {
       return next;
     };
 
+    // Camera
+    const { zoom } = this;
+    if (zoom.value !== zoom.to) {
+      const before = size.scale;
+      zoom.value = settle(zoom.value, zoom.to, 7, 0.002);
+      this.see(zoom.value);
+      this.regard(before);
+    }
+    if (zoom.value === zoom.to && zoom.to !== 1) this.on.onCloser();
+    const tall = this.rise * zoom.value;
+
     // Machine on the desk. Pulling it closer moves the desk away underneath, and the camera
     // keeps its distance to the paper, so the writing stays the same size.
     const { place } = this;
@@ -686,16 +750,16 @@ export class Stage {
     const eased = shift.move === 'return' ? t * t * (2.2 - 1.2 * t) : 1 - (1 - t) ** 3;
     if (!escape) shift.value = shift.from + (shift.to - shift.from) * eased;
     if (t < 1) busy = true;
-    this.carriage.position.copy(this.machine.position).setX((shift.value / size.scale) * set.carriage);
+    this.carriage.position.copy(this.machine.position).setX((shift.value / this.laid.scale) * set.carriage);
     this.on.onCarriage(shift.value);
 
     // Roller, lever, guide
     // The sheet can't slip on the rubber, so the roller turns exactly as far as it is fed.
-    const full = Math.min(this.rise, this.strikeY + offset.y + 60);
+    const full = Math.min(tall, this.strikeY + offset.y + 60);
     const short = full * (1 - set.sheet);
-    const rise = this.rise - short;
+    const rise = tall - short;
     this.curl.visible = full > short || (change !== null && change.t < CHANGE.out);
-    if (change && set.sheet > 0) this.on.onFeed(short);
+    if (change && set.sheet > 0) this.on.onFeed(short / zoom.value);
     this.roller.rotation.x = -((rise / size.scale / ROLLER) % (Math.PI * 2));
     const pulled = now - this.pull.start;
     const stop = LEVER_SECONDS + this.pull.slide;
@@ -707,7 +771,7 @@ export class Stage {
     this.bars.position.copy(UP).multiplyScalar(-0.24 * this.shifted.value);
     this.lever.rotation.y = 0.35 + swing * 0.75;
     point.value = settle(point.value, point.to, 30, 0.3);
-    this.guide.position.x = point.value / size.scale / this.machine.scale.x;
+    this.guide.position.x = point.value / this.laid.scale / this.machine.scale.x;
 
     // Keys
     for (const key of this.keys.values()) {
@@ -743,14 +807,14 @@ export class Stage {
     // Sheet
     this.strikeY = settle(this.strikeY, size.strikeY, 9, 0.4);
     const strikeY = this.strikeY + offset.y;
-    const visible = Math.max(0, Math.min(this.rise, strikeY + 60) - short) / size.scale;
+    const visible = Math.max(0, Math.min(tall, strikeY + 60) - short) / size.scale;
     this.sheet.visible = visible > 0.01;
     this.sheet.scale.y = Math.max(0.01, visible);
     this.sheet.position.copy(UP).multiplyScalar(visible / 2);
     const grain = this.sheet.material.map!;
     grain.repeat.set(PAPER_WIDTH / 9, visible / 9);
     grain.offset.y = -(rise / size.scale / 9) % 1;
-    if (this.rise > strikeY + 60) grain.offset.y += (rise / size.scale - visible) / 9;
+    if (tall > strikeY + 60) grain.offset.y += (rise / size.scale - visible) / 9;
 
     this.aim(offset.x, strikeY, 1.5 - 0.5 * set.near);
     const drinking = this.moveTea();
@@ -782,12 +846,12 @@ export class Stage {
 
   /** Pixels from the usual place for a share of the window, kept where the page can still be read. */
   private placeAt(share: { x: number; y: number }) {
-    const { width, height, strikeY, scale } = this.size;
+    const { width, height, strikeY, scale, near } = this.size;
     const { clamp } = THREE.MathUtils;
     const top = Math.max(height * 0.2, scale * 4.3);
     return {
-      x: clamp(share.x * width, -width * 0.42, width * 0.42),
-      y: clamp(share.y * height, Math.min(0, top - strikeY), Math.max(0, height * 0.9 - strikeY)),
+      x: clamp(share.x * width * near, -width * 0.42, width * 0.42),
+      y: clamp(share.y * height * near, Math.min(0, top - strikeY), Math.max(0, height * 0.9 - strikeY)),
     };
   }
 
@@ -844,10 +908,10 @@ export class Stage {
 
   /** Whether the sheet, where the carriage stands now, hides the glass. The camera has to be aimed. */
   private behindSheet(at: THREE.Vector2, room: THREE.Vector3) {
-    const { camera, shift, size } = this;
+    const { camera, shift, laid } = this;
     const glass = new THREE.Vector3(at.x, DESK + 3.5, at.y).add(room).project(camera);
-    const line = new THREE.Vector3(shift.to / size.scale, 0, 0).project(camera);
-    const edge = new THREE.Vector3(shift.to / size.scale + PAPER_WIDTH / 2 + 2.5, 0, 0).project(camera).x - line.x;
+    const line = new THREE.Vector3(shift.to / laid.scale, 0, 0).project(camera);
+    const edge = new THREE.Vector3(shift.to / laid.scale + PAPER_WIDTH / 2 + 2.5, 0, 0).project(camera).x - line.x;
     return at.y + room.z < 0 && glass.y > line.y && Math.abs(glass.x - line.x) < edge;
   }
 
@@ -1001,11 +1065,11 @@ export class Stage {
     const { near, pen, canvas, size } = this;
     const shapes = on ? this.outline() : [];
     // Only over the sheet are there any words to pass in front of.
-    const middle = size.width / 2 + this.shift.value + Math.round(this.place.x);
+    const middle = size.width / 2 + this.shift.value * this.zoom.value + Math.round(this.place.x);
     const [left, right] = [middle - (PAPER_WIDTH / 2) * size.scale, middle + (PAPER_WIDTH / 2) * size.scale];
     const foot = this.strikeY + Math.round(this.place.y) + size.scale;
     const covers = shapes.some((points) =>
-      points.some((p) => p.x > left) && points.some((p) => p.x < right) && points.some((p) => p.y < foot) && points.some((p) => p.y > foot - size.scale - this.rise));
+      points.some((p) => p.x > left) && points.some((p) => p.x < right) && points.some((p) => p.y < foot) && points.some((p) => p.y > foot - size.scale - this.rise * this.zoom.value));
     if (!covers) {
       near.hidden = true;
       return;
@@ -1640,8 +1704,8 @@ export class Stage {
       }
       this.canvas.style.cursor = 'grabbing';
       if (drag.what === 'machine') {
-        const goal = this.placeAt({ x: (drag.from.x + dx) / size.width, y: (drag.from.y + dy) / size.height });
-        this.place.share = { x: goal.x / size.width, y: goal.y / size.height };
+        const goal = this.placeAt({ x: (drag.from.x + dx) / size.width / size.near, y: (drag.from.y + dy) / size.height / size.near });
+        this.place.share = { x: goal.x / size.width / size.near, y: goal.y / size.height / size.near };
       } else {
         this.teaMoved = true;
         this.teaTo.copy(this.onDeskAt(...this.point01(e), this.room.position)).add(new THREE.Vector2(drag.from.x, drag.from.y));

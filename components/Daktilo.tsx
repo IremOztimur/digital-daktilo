@@ -4,7 +4,7 @@ import { cursorLineDown, cursorLineUp, standardKeymap } from '@codemirror/comman
 import { EditorState, Prec, type Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { ink, struckRanges } from '@/lib/ink';
+import { ink, strikeOver, struckRanges } from '@/lib/ink';
 import { loadDesk, loadSettings, storeDesk, storeSettings, type Settings } from '@/lib/settings';
 import { blankSheet, fileName, lastSheet, removeSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
 import { keyFor } from '@/lib/keys';
@@ -17,20 +17,26 @@ import { LetterPanel } from './LetterPanel';
 /** The bell rings this many characters before the margin. */
 const BELL_BEFORE = 7;
 const LINE_WIDTH = 62;
-/** Distance from the bottom of the text window to the middle of the line being written. */
-const LINE_FOOT = 26;
+/** From the middle of the line being written to the bottom of the text window, in lines. */
+const REACH = 0.65;
+const reach = (carriage: HTMLElement) => parseFloat(getComputedStyle(carriage).lineHeight) * REACH;
+
+/** How close the camera may come and go, and where it goes for "Lean back". */
+const CLOSE = { min: 0.45, max: 1.5, away: 0.55 };
 
 /** Size of the machine that leaves some desk around it, and room for the tea, in a window like this one. */
 function fitZoom(width: number, height: number) {
-  return width > 720 && height > 520 ? Math.min(1.8, Math.max(0.78, Math.min(width / 1330, height / 945))) : 1;
+  return width > 720 && height > 520 ? Math.min(1.7, Math.max(0.68, Math.min(width / 1450, height / 1030))) : 1;
 }
 
 /** The writing as it looks now, for the sheet that is about to leave the machine. */
 function paintPage(g: CanvasRenderingContext2D, editor: EditorView, carriage: HTMLElement, above: number) {
   const frame = carriage.getBoundingClientRect();
-  const top = frame.bottom - LINE_FOOT - above;
+  // Seen smaller or larger than laid out while the camera is on its way
+  const k = frame.width / carriage.offsetWidth;
+  const top = frame.bottom - reach(carriage) * k - above;
   const style = getComputedStyle(editor.contentDOM);
-  g.font = `${style.fontSize} ${style.fontFamily}`;
+  g.font = `${parseFloat(style.fontSize) * k}px ${style.fontFamily}`;
   g.fillStyle = style.color;
   const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = g.measureText('x');
   const range = document.createRange();
@@ -57,6 +63,24 @@ function paintPage(g: CanvasRenderingContext2D, editor: EditorView, carriage: HT
   g.globalAlpha = 1;
 }
 
+/** Where the row at this height begins, by what is on screen: the editor's own answer is off while the page is scaled. */
+function rowAt(editor: EditorView, y: number): number | null {
+  const line = [...editor.contentDOM.querySelectorAll('.cm-line')].find((el) => el.getBoundingClientRect().bottom > y);
+  if (!line) return null;
+  const range = document.createRange();
+  const texts = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) {
+    const node = texts.currentNode as Text;
+    for (let i = 0; i < node.length; i++) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      // Letters are shorter than their row, so the first one that ends below is on it.
+      if (range.getBoundingClientRect().bottom > y) return editor.posAtDOM(node, i);
+    }
+  }
+  return editor.posAtDOM(line, 0);
+}
+
 /** One key on the page. */
 function type(editor: EditorView, char: string) {
   const { main } = editor.state.selection;
@@ -78,6 +102,8 @@ export default function Daktilo() {
   const [notice, setNotice] = useState('');
   /** The page just thrown away, while it can still be taken back. */
   const [thrown, setThrown] = useState<Sheet | null>(null);
+  /** Leaning back for a look at the desk. The next letter brings you back. */
+  const [away, setAway] = useState(false);
   const [flat, setFlat] = useState(false);
   const [opening, setOpening] = useState(() => settings.opening && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sound] = useState(() => new DaktiloSound());
@@ -98,7 +124,15 @@ export default function Daktilo() {
   const held = useRef(false);
   /** The paper was rolled away from the caret to read something. It stays there until the next key. */
   const rolled = useRef(false);
+  const finding = useRef(false);
+  /** The place in the text being kept at the roller while the camera moves. */
+  const kept = useRef<number | null>(null);
   const place = useRef({ x: 0, column: 0 });
+  /** The size the text is laid out at. The camera may still be on its way there. */
+  const laid = useRef(settings.size);
+  const pinching = useRef(false);
+  /** Where the camera is or is heading. */
+  const seated = useRef(settings.size);
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
   const latest = useRef<() => void>(() => {});
@@ -150,12 +184,13 @@ export default function Daktilo() {
         if (!caret) return null;
         const scroller = editor.scrollDOM.getBoundingClientRect();
         const middle = (caret.top + caret.bottom) / 2;
+        const k = content.width / editor.contentDOM.offsetWidth;
         return {
           // The type lands in the middle of its space, not on the edge of it.
-          x: caret.left + editor.defaultCharacterWidth / 2 - content.left - content.width / 2,
-          column: Math.round((caret.left - content.left - parseFloat(style.paddingLeft)) / editor.defaultCharacterWidth),
-          rise: middle + editor.defaultLineHeight / 2 - (scroller.bottom - parseFloat(style.paddingBottom)),
-          fits: content.width <= window.innerWidth,
+          x: (caret.left - content.left - content.width / 2) / k + editor.defaultCharacterWidth / 2,
+          column: Math.round(((caret.left - content.left) / k - parseFloat(style.paddingLeft)) / editor.defaultCharacterWidth),
+          rise: (middle - scroller.bottom) / k + editor.defaultLineHeight / 2 + parseFloat(style.paddingBottom),
+          fits: editor.contentDOM.offsetWidth <= window.innerWidth,
         };
       },
       write: (m) => {
@@ -299,23 +334,92 @@ export default function Daktilo() {
   });
   const showSheet = useEffectEvent(() => {
     const editor = view.current;
-    if (!editor) return;
-    const scroller = editor.scrollDOM.getBoundingClientRect();
-    stage.current?.setSheet(scroller.bottom - LINE_FOOT - editor.contentDOM.getBoundingClientRect().top);
+    if (!editor || !carriage.current) return;
+    const content = editor.contentDOM.getBoundingClientRect();
+    const k = content.width / editor.contentDOM.offsetWidth;
+    stage.current?.setSheet((editor.scrollDOM.getBoundingClientRect().bottom - content.top) / k - reach(carriage.current));
   });
 
-  const refit = useEffectEvent(() => {
+  function findLine(editor: EditorView, pos: number) {
+    finding.current = true;
+    editor.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'end', yMargin: 0 }) });
+  }
+
+  /** Keep the line being read at the roller while the page is laid out at another size. */
+  function holdLine(editor: EditorView, pos: number, tries = 4) {
+    editor.requestMeasure({
+      key: 'hold',
+      read: () => {
+        const at = editor.coordsAtPos(pos, 1);
+        if (!at) return null;
+        const k = editor.contentDOM.getBoundingClientRect().width / editor.contentDOM.offsetWidth;
+        const foot = parseFloat(getComputedStyle(editor.contentDOM).paddingBottom);
+        return ((at.top + at.bottom) / 2 - editor.scrollDOM.getBoundingClientRect().bottom) / k + editor.defaultLineHeight / 2 + foot;
+      },
+      write: (rise) => {
+        if (view.current !== editor || !rolled.current || kept.current !== pos) return;
+        if (rise !== null && Math.abs(rise) > 0.5) editor.scrollDOM.scrollTop += rise;
+        if (tries === 0) return;
+        const moving = Number(carriage.current?.style.getPropertyValue('--lean') || 1) !== 1;
+        requestAnimationFrame(() => {
+          // Out of sight, only the editor itself can find it: heights there are guesses until drawn.
+          if (rise === null && view.current === editor && kept.current === pos) findLine(editor, pos);
+          holdLine(editor, pos, moving ? tries : tries - 1);
+        });
+      },
+    });
+  }
+
+  const refit = useEffectEvent((eased = false) => {
     const el = room.current;
     const sheetEl = carriage.current;
     if (!el || !sheetEl) return;
     const height = window.visualViewport?.height ?? window.innerHeight;
     el.style.setProperty('--h', `${height}px`);
-    el.style.setProperty('--zoom', `${fitZoom(el.clientWidth, height) * settings.size}`);
+    const before = parseFloat(el.style.getPropertyValue('--zoom')) || 1;
+    const zoom = fitZoom(el.clientWidth, height) * laid.current;
+    const scroller = view.current?.scrollDOM;
+    const below = scroller ? scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop : 0;
+    let reading: number | null = null;
+    if (eased && rolled.current && view.current) {
+      const frame = sheetEl.getBoundingClientRect();
+      const k = frame.width / sheetEl.offsetWidth;
+      reading = rowAt(view.current, frame.bottom - reach(sheetEl) * k);
+    }
+    el.style.setProperty('--zoom', `${zoom}`);
+    // The same line stays at the roller.
+    if (eased && scroller) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - (below * zoom) / before;
     // Its usual place; how far it has been dragged from there is the stage's own business.
-    const strike = sheetEl.offsetHeight - LINE_FOOT - parseFloat(el.style.getPropertyValue('--desk-y') || '0');
-    stage.current?.layout(el.clientWidth, height, strike, sheetEl.offsetWidth);
+    const strike = sheetEl.offsetHeight - reach(sheetEl) - parseFloat(el.style.getPropertyValue('--desk-y') || '0');
+    stage.current?.layout(el.clientWidth, height, strike, sheetEl.offsetWidth, laid.current, eased);
+    if (eased) showSheet();
+    if (reading !== null) {
+      kept.current = reading;
+      findLine(view.current!, reading);
+      holdLine(view.current!, reading);
+    }
     align('');
   });
+
+  /**
+   * Move the camera. The text is always laid out at the smaller of the two sizes on the way, so the page
+   * reaches the top of the window throughout: at once when leaning back, on arrival when coming closer.
+   */
+  const seat = useEffectEvent((size: number) => {
+    seated.current = size;
+    if (stage.current && size > laid.current) return stage.current.lean(size / laid.current);
+    if (size === laid.current) return stage.current?.lean(1);
+    // Laying out a page takes a while. A pinch goes on for many frames, so leave it some room to go on.
+    laid.current = pinching.current && stage.current ? size * 0.7 : size;
+    refit(true);
+    if (size !== laid.current) stage.current?.lean(size / laid.current);
+  });
+  const closeness = away ? Math.min(CLOSE.away, settings.size * 0.8) : settings.size;
+  const arrive = useEffectEvent(() => {
+    laid.current = seated.current;
+    refit(true);
+  });
+  useEffect(() => seat(closeness), [closeness]);
 
   const lamp = settings.light === 'lamp' || (settings.light === 'clock' && lampHour);
 
@@ -360,6 +464,8 @@ export default function Daktilo() {
           for (let i = 0; i < Math.abs(lines); i++) (lines < 0 ? cursorLineUp : cursorLineDown)(editor);
         },
         onCarriage: (px) => carriage.current?.style.setProperty('--shift', `${px}px`),
+        onZoom: (k) => carriage.current?.style.setProperty('--lean', `${k}`),
+        onCloser: () => arrive(),
         onPlace: (x, y) => {
           const { style } = room.current!;
           if (style.getPropertyValue('--desk-x') !== `${x}px`) style.setProperty('--desk-x', `${x}px`);
@@ -510,11 +616,16 @@ export default function Daktilo() {
           EditorView.contentAttributes.of({ 'aria-label': 'Your page', spellcheck: 'false', autocorrect: 'off' }),
           ink(sheet.struck, sheet.text.length),
           // The carriage does the scrolling.
-          EditorView.scrollHandler.of(() => true),
+          EditorView.scrollHandler.of(() => {
+            const allowed = finding.current;
+            finding.current = false;
+            return !allowed;
+          }),
           EditorView.updateListener.of((update) => {
             const typed = hear(update.transactions);
-            const struck = update.transactions.some((tr) => tr.effects.length > 0);
+            const struck = update.transactions.some((tr) => tr.effects.some((e) => e.is(strikeOver)));
             if (update.docChanged || struck) changed();
+            if (typed) setAway(false);
             // Lines that come into view while reading back change the page's measurements too.
             // That is no reason to pull the paper out of the reader's hands.
             if (update.docChanged || update.selectionSet || typed) {
@@ -539,8 +650,11 @@ export default function Daktilo() {
     sized.observe(editor.scrollDOM);
     // Rolling the paper by hand, over the sheet or over the machine. It comes to rest on a whole line.
     let resting: ReturnType<typeof setTimeout> | undefined;
-    const roll = () => {
+    const roll = (e: Event) => {
+      // A pinch moves the camera, not the paper.
+      if (e instanceof WheelEvent && e.ctrlKey) return;
       stopFeed();
+      kept.current = null;
       rolled.current = true;
       clearTimeout(resting);
       resting = setTimeout(() => {
@@ -552,7 +666,7 @@ export default function Daktilo() {
     };
     const rollOver = (e: WheelEvent) => {
       if (e.ctrlKey) return;
-      roll();
+      roll(e);
       editor.scrollDOM.scrollTop += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? editor.defaultLineHeight : 1);
     };
     const machine = canvas.current!;
@@ -578,6 +692,39 @@ export default function Daktilo() {
       view.current = null;
     };
   }, [sheet]);
+
+  // Pinch, or Ctrl and the wheel: the chair moves instead of the browser's zoom.
+  const pinched = useEffectEvent((by: number) => seat(Math.min(CLOSE.max, Math.max(CLOSE.min, seated.current * Math.exp(by)))));
+  const pinchOver = useEffectEvent(() => {
+    pinching.current = false;
+    setAway(false);
+    setSettings((now) => ({ ...now, size: seated.current }));
+  });
+  useEffect(() => {
+    const el = room.current!;
+    let by = 0;
+    let next = 0;
+    let over: ReturnType<typeof setTimeout> | undefined;
+    const pinch = (e: WheelEvent) => {
+      if (!e.ctrlKey || (e.target as Element).closest('.panel')) return;
+      e.preventDefault();
+      by -= Math.max(-12, Math.min(12, e.deltaY)) * 0.01;
+      next ||= requestAnimationFrame(() => {
+        next = 0;
+        pinched(by);
+        by = 0;
+      });
+      pinching.current = true;
+      clearTimeout(over);
+      over = setTimeout(() => pinchOver(), 200);
+    };
+    el.addEventListener('wheel', pinch, { passive: false });
+    return () => {
+      cancelAnimationFrame(next);
+      clearTimeout(over);
+      el.removeEventListener('wheel', pinch);
+    };
+  }, []);
 
   useEffect(() => stage.current?.setLook(settings.machine, lamp), [settings.machine, lamp]);
   useEffect(() => stage.current?.setPaper(settings.paper), [settings.paper]);
@@ -734,6 +881,15 @@ export default function Daktilo() {
       <nav className="controls" aria-label="Page">
         <button popoverTarget="drawer">Drawer</button>
         <button onClick={newSheet}>New sheet</button>
+        <button
+          className="lean"
+          onClick={() => {
+            setAway(!away);
+            refocus();
+          }}
+        >
+          {away ? 'Sit closer' : 'Lean back'}
+        </button>
         <span className="gap" />
         <button popoverTarget="letter">Send</button>
         <button onClick={saveFile}>Save file</button>

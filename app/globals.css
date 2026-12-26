@@ -55,10 +55,14 @@
   top: 0;
   left: 50%;
   width: calc(62ch + 2 * var(--margin));
-  height: calc(var(--strike) + 10px);
+  /* Ends just under the line being written, whose middle is where the type strikes. In step with REACH. */
+  height: calc(var(--strike) - 16px + 0.65 * var(--line));
+  line-height: var(--line);
   font-family: var(--font-type), monospace;
   font-size: var(--text);
-  transform: translateX(calc(-50% + var(--shift) + var(--desk-x)));
+  /* Scaled about the strike point while the camera moves */
+  transform-origin: 50% calc(100% - 0.65 * var(--line));
+  transform: translateX(calc(-50% + var(--desk-x))) scale(var(--lean, 1)) translateX(var(--shift));
   will-change: transform;
   pointer-events: none;
 }
@@ -78,9 +82,9 @@
   width: 100%;
   pointer-events: auto;
   /* An empty sheet stands a few lines proud of the roller. */
-  margin-top: calc(var(--strike) - 5 * var(--line));
-  min-height: calc(5 * var(--line) + 10px);
-  padding: calc(4 * var(--line)) var(--margin) 10px;
+  margin-top: calc(var(--strike) - 16px - 4.5 * var(--line));
+  min-height: calc(5.15 * var(--line));
+  padding: calc(4 * var(--line)) var(--margin) calc(0.15 * var(--line));
   caret-color: var(--ink);
   color: var(--ink);
 }
@@ -120,7 +124,7 @@
   left: 0;
   right: 0;
   display: flex;
-  gap: 2px;
+  gap: 6px;
   padding: 12px 14px;
   pointer-events: none;
   transition: opacity 500ms;
@@ -129,6 +133,8 @@
 .controls button {
   pointer-events: auto;
   color: #f4ecdd;
+  /* The sheet may pass behind */
+  background: #2b1d14b8;
   min-height: 40px;
   padding: 0 12px;
   border-radius: 8px;
@@ -136,7 +142,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.controls button:hover { background: #ffffff24; }
+.controls button:hover { background: #4a3527; }
 .room[data-writing] .controls:not(:focus-within) { opacity: 0; }
 .room :is(button, input):focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .notice {
@@ -214,6 +220,7 @@
 .printout { display: none; }
 
 @media (max-width: 720px) {
+  .controls .lean { display: none; }
   .room { --text: calc(17px * var(--zoom)); --line: calc(29px * var(--zoom)); --margin: calc(40px * var(--zoom)); }
   .controls { padding: 6px 4px; }
   .controls button { padding: 0 7px; font-size: 15px; }
