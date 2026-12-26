@@ -1,0 +1,174 @@
+import { useState } from 'react';
+import type { Settings } from '@/lib/settings';
+import { listSheets, removeSheet, sheetTitle, type Sheet } from '@/lib/sheets';
+import type { MachineId } from '@/lib/sound';
+
+interface DrawerProps {
+  currentId: string;
+  onBeforeOpen(): void;
+  onPick(sheet: Sheet): void;
+  onRemoved(id: string): void;
+  onClosed(): void;
+}
+
+export function Drawer({ currentId, onBeforeOpen, onPick, onRemoved, onClosed }: DrawerProps) {
+  const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [confirming, setConfirming] = useState<string | null>(null);
+
+  return (
+    <aside
+      id="drawer"
+      popover="auto"
+      className="panel panel-left"
+      aria-label="Drawer"
+      onToggle={(e) => {
+        if (e.newState === 'open') {
+          onBeforeOpen();
+          setConfirming(null);
+          setSheets(listSheets(localStorage));
+        } else onClosed();
+      }}
+    >
+      <h2>Drawer</h2>
+      {sheets.length === 0 && <p>Nothing here yet. Pages you type are kept in this browser as you go.</p>}
+      <ul className="sheets">
+        {sheets.map((sheet) => (
+          <li key={sheet.id}>
+            <button
+              className="sheet"
+              popoverTarget="drawer"
+              popoverTargetAction="hide"
+              aria-current={sheet.id === currentId || undefined}
+              onClick={() => onPick(sheet)}
+            >
+              <span className="sheet-title">{sheetTitle(sheet.text)}</span>
+              <span className="sheet-note">
+                {new Date(sheet.updated).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}
+                {sheet.id === currentId && ', in the machine'}
+              </span>
+            </button>
+            <button
+              className="discard"
+              aria-label={`${confirming === sheet.id ? 'Delete for good' : 'Delete'}: ${sheetTitle(sheet.text)}`}
+              onClick={() => {
+                if (confirming !== sheet.id) return setConfirming(sheet.id);
+                removeSheet(localStorage, sheet.id);
+                setSheets((all) => all.filter((s) => s.id !== sheet.id));
+                setConfirming(null);
+                onRemoved(sheet.id);
+              }}
+            >
+              {confirming === sheet.id ? 'Delete for good' : 'Delete'}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+}
+
+const MACHINES: { id: MachineId; name: string; note: string }[] = [
+  { id: 'pistachio', name: 'Pistachio', note: 'soft and round' },
+  { id: 'brick', name: 'Brick', note: 'light and crisp' },
+  { id: 'midnight', name: 'Midnight', note: 'low and muffled' },
+];
+
+interface AdjustProps {
+  settings: Settings;
+  onChange(patch: Partial<Settings>): void;
+  onTry(): void;
+  onClosed(): void;
+}
+
+export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
+  function choice<K extends 'mistakes' | 'carriage' | 'light'>(
+    name: K,
+    legend: string,
+    options: [Settings[K], string][],
+  ) {
+    return (
+      <fieldset>
+        <legend>{legend}</legend>
+        <div className="choices">
+          {options.map(([value, label]) => (
+            <label key={value} className="choice">
+              <input
+                type="radio"
+                name={name}
+                checked={settings[name] === value}
+                onChange={() => onChange({ [name]: value })}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+    );
+  }
+
+  return (
+    <aside
+      id="adjust"
+      popover="auto"
+      className="panel panel-right"
+      aria-label="Adjust"
+      onToggle={(e) => e.newState === 'closed' && onClosed()}
+    >
+      <h2>Adjust</h2>
+      <fieldset>
+        <legend>Machine</legend>
+        {MACHINES.map(({ id, name, note }) => (
+          <label key={id} className="machine-choice" data-machine={id}>
+            <input
+              type="radio"
+              name="machine"
+              checked={settings.machine === id}
+              onChange={() => {
+                onChange({ machine: id });
+                onTry();
+              }}
+            />
+            <span className="swatch" />
+            <span>
+              {name} <small>{note}</small>
+            </span>
+          </label>
+        ))}
+      </fieldset>
+      <label className="volume">
+        <span>Key sound {settings.volume === 0 && <small>silent</small>}</span>
+        <input
+          type="range"
+          min="0"
+          max="1"
+          step="0.05"
+          value={settings.volume}
+          onChange={(e) => onChange({ volume: Number(e.target.value) })}
+          onPointerUp={onTry}
+          onKeyUp={onTry}
+        />
+      </label>
+      <label className="switch">
+        <input type="checkbox" checked={settings.rain} onChange={(e) => onChange({ rain: e.target.checked })} />
+        <span>Rain at the window</span>
+      </label>
+      {choice('mistakes', 'Backspace', [
+        ['lift', 'Erases'],
+        ['strike', 'Types x over it'],
+      ])}
+      {choice('carriage', 'Carriage', [
+        ['moves', 'Moves as you type'],
+        ['still', 'Stays still'],
+      ])}
+      {choice('light', 'Light', [
+        ['clock', 'By the clock'],
+        ['day', 'Day'],
+        ['lamp', 'Lamp'],
+      ])}
+      <label className="switch">
+        <input type="checkbox" checked={settings.keys} onChange={(e) => onChange({ keys: e.target.checked })} />
+        <span>Show the keyboard</span>
+      </label>
+    </aside>
+  );
+}

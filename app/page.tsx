@@ -1,9 +1,5 @@
-import TypewriterEditor from '@/components/TypewriterEditor';
+import Room from "@/components/Room";
 
 export default function Home() {
-  return (
-    <main className="min-h-screen">
-      <TypewriterEditor />
-    </main>
-  );
+  return <Room />;
 }
