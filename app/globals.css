@@ -181,33 +181,97 @@
 .panel-right { inset: 12px 12px 12px auto; }
 .panel h2 { margin-bottom: 14px; font-size: 24px; font-weight: 500; }
 .panel fieldset { margin-bottom: 20px; }
-.panel legend, .volume > span { display: block; margin-bottom: 6px; font-weight: 600; }
+.panel legend { display: block; margin-bottom: 6px; font-weight: 600; }
 .panel small { font-size: 15px; font-weight: 400; opacity: 0.78; }
-.panel input { accent-color: var(--body-dark); }
-[data-light="lamp"] .panel input { accent-color: var(--body-light); }
-.machine-choice, .switch, .choice { display: flex; gap: 10px; align-items: center; min-height: 34px; cursor: pointer; }
+.panel { --accent: var(--body-dark); --card: #ffffff; --edge: #1d242624; }
+[data-light="lamp"] .panel { --accent: var(--body-light); --card: #38322d; --edge: #ece5d626; }
+.panel input { accent-color: var(--accent); }
+
+/* Adjust: one kind of setting at a time, each in a card of its own */
+.adjust { width: min(400px, 100vw - 24px); padding: 0; }
+.adjust:popover-open { display: flex; flex-direction: column; overflow: hidden; }
+.adjust header { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px 10px; }
+.adjust h2 { margin: 0; }
+.adjust button { cursor: pointer; }
+.close { min-height: 36px; padding: 0 12px; border-radius: 8px; }
+.close:hover { background: var(--edge); }
+.tabs { display: flex; margin: 0 18px; border-bottom: 1px solid var(--edge); }
+.tabs button { flex: 1; min-height: 42px; border-bottom: 3px solid transparent; opacity: 0.78; }
+.tabs button:hover { opacity: 1; }
+.tabs [aria-selected="true"] { border-color: var(--accent); font-weight: 600; opacity: 1; }
+.cards { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 14px 18px 18px; overflow-y: auto; }
+.card { flex: none; padding: 14px 16px 16px; border: 1px solid var(--edge); border-radius: 12px; background: var(--card); }
+.card h3 { margin-bottom: 10px; font-weight: 600; }
+.card input[type="range"] { display: block; width: 100%; height: 28px; cursor: pointer; }
+.note { font-size: 14.5px; opacity: 0.85; }
+.card > * + .note { margin-top: 12px; }
+.note a { text-decoration: underline; text-underline-offset: 2px; }
+.ends { display: flex; justify-content: space-between; font-size: 14px; opacity: 0.8; }
+
+.tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.tiles-3 { grid-template-columns: repeat(3, 1fr); }
+.tile {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  padding: 12px 6px 10px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  text-align: center;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.tile:hover { border-color: currentColor; }
+.tile b { margin-top: 9px; font-size: 15px; font-weight: 500; }
+.tile small { font-size: 13.5px; }
+.tile input, .segments input { position: absolute; opacity: 0; pointer-events: none; }
+.tile:has(:checked) { outline: 2.5px solid currentColor; outline-offset: -1px; }
+.tile:has(:focus-visible), .segments label:has(:focus-visible) { box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 35%, transparent); }
 .swatch {
-  width: 34px;
-  height: 20px;
-  border-radius: 7px 7px 3px 3px;
+  width: 62px;
+  height: 36px;
+  border-radius: 12px 12px 5px 5px;
   background: linear-gradient(var(--body-light), var(--body) 40%, var(--body-dark));
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 2px;
+  gap: 4px;
 }
-.swatch i { width: 8px; height: 8px; border: 1.5px solid var(--metal); border-radius: 50%; background: var(--key); }
-.paper-chip { width: 34px; height: 24px; background: var(--paper); box-shadow: 0 1px 3px #0006; }
-.paper-tip { margin-top: 8px; font-size: 15px; }
-.paper-tip a { text-decoration: underline; text-underline-offset: 2px; }
-.volume { display: block; }
-.volume input { width: 100%; }
-.switch { margin: 10px 0 18px; }
-.desk { margin: 6px 0 20px; }
-.desk .switch { margin: 0; }
-.desk button { min-height: 40px; margin-top: 8px; padding: 0 14px; border: 1px solid currentColor; border-radius: 8px; cursor: pointer; }
-.credit { font-size: 14px; }
-.credit a { text-decoration: underline; text-underline-offset: 2px; }
+.swatch i { width: 13px; height: 13px; border: 2px solid var(--metal); border-radius: 50%; background: var(--key); }
+.paper-chip { width: 62px; height: 40px; border-radius: 2px; background: var(--paper); box-shadow: 0 1px 4px #0006; }
+
+.segments { display: flex; gap: 3px; padding: 3px; border-radius: 10px; background: var(--edge); }
+.segments label { position: relative; flex: 1 1 auto; display: grid; place-items: center; min-height: 36px; padding: 4px 8px; border-radius: 8px; font-size: 15px; text-align: center; cursor: pointer; }
+.segments label:has(:checked) { background: var(--chrome); color: var(--panel); font-weight: 500; }
+
+.switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 34px; cursor: pointer; }
+.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 46px;
+  height: 27px;
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 45%, transparent);
+  cursor: pointer;
+  transition: background 160ms;
+}
+.switch input::after {
+  content: '';
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 21px;
+  height: 21px;
+  border-radius: 50%;
+  background: var(--card);
+  transition: translate 160ms;
+}
+.switch input:checked { background: var(--chrome); }
+.switch input:checked::after { translate: 19px; }
+.action { width: 100%; min-height: 42px; border: 1px solid currentColor; border-radius: 9px; font-weight: 500; }
+.action:hover { background: var(--edge); }
+.switch + .action { margin-top: 12px; }
 
 .sheets li { display: flex; align-items: center; gap: 4px; border-top: 1px solid color-mix(in srgb, currentColor 16%, transparent); }
 .sheet { flex: 1; min-width: 0; padding: 12px 4px; text-align: left; cursor: pointer; }
@@ -230,7 +294,7 @@
   .room { --rest: 0.8; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .controls { transition: none; }
+  .controls, .switch input, .switch input::after { transition: none; }
 }
 
 @media print {

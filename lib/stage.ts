@@ -164,6 +164,9 @@ export class Stage {
   private glow = 1;
   private tea = new THREE.Group();
   private teaAt = new THREE.Vector2();
+  private teaSpeed = new THREE.Vector2();
+  /** Where it stood before the camera came so close that it had to move into view. */
+  private teaHome: THREE.Vector2 | null = null;
   private opening: { t: number; rate: number } | null = null;
   private levels = { sun: 0, lamp: 0, sky: 0, room: 0, back: new THREE.Color() };
   private cup = new THREE.Group();
@@ -509,12 +512,14 @@ export class Stage {
     }
     this.laid = { scale, near };
     // Judge what fits by where the camera is going to be.
+    const before = this.size.strikeY;
     this.size = { ...this.size, width, height, strikeY };
     const seen = first ? scale : this.size.scale;
     this.see(zoom.to);
     if (first || this.calm.matches) this.strikeY = strikeY;
     const ratio = Math.min(window.devicePixelRatio, 2);
     const drawn = this.renderer.getSize(new THREE.Vector2());
+    const resized = first || drawn.x !== width || drawn.y !== height || Math.abs(strikeY - before) > 2;
     if (drawn.x !== width || drawn.y !== height || this.renderer.getPixelRatio() !== ratio) {
       this.renderer.setPixelRatio(ratio);
       this.renderer.setSize(width, height, false);
@@ -522,8 +527,16 @@ export class Stage {
     const place = this.placeAt(this.place.share);
     if (first) Object.assign(this.place, place);
     if (!this.drag || this.drag.what === 'knob') {
-      // Leaning back leaves the tea where it stands.
-      if ((!this.teaMoved && !eased) || !this.teaInView()) this.settleTea();
+      // Only another window gives the tea another place. Moving the camera leaves it standing, unless it would be lost.
+      if (resized) this.teaHome = null;
+      if (this.teaHome && this.teaInView(this.teaHome)) {
+        this.teaTo.copy(this.teaHome);
+        this.teaHome = null;
+      }
+      if ((!this.teaMoved && resized) || !this.teaInView()) {
+        if (!resized) this.teaHome ??= this.teaTo.clone();
+        this.settleTea(resized);
+      }
       if (first) this.teaAt.copy(this.teaTo);
     }
     this.see(zoom.value);
@@ -559,7 +572,8 @@ export class Stage {
   tidy() {
     this.place.share = { x: 0, y: 0 };
     this.teaMoved = false;
-    this.settleTea();
+    this.teaHome = null;
+    this.settleTea(true);
     this.reportDesk();
     this.wake();
   }
@@ -711,12 +725,8 @@ export class Stage {
       const before = size.scale;
       // A soft spring: it sets off gently, settles gently, and can change its mind on the way.
       // Slow frames, while the text is laid out, hold it up instead of making it skip.
-      const step = Math.min(dt, 1 / 30);
-      const off = Math.log(zoom.value / zoom.to);
-      const c = (zoom.speed + zoom.pull * off) * step;
-      const fade = Math.exp(-zoom.pull * step);
-      const left = (off + c) * fade;
-      zoom.speed = (zoom.speed - zoom.pull * c) * fade;
+      const [left, speed] = spring(Math.log(zoom.value / zoom.to), zoom.speed, zoom.pull, Math.min(dt, 1 / 30));
+      zoom.speed = speed;
       busy = true;
       if (Math.abs(left) < 0.0008 && Math.abs(zoom.speed) < 0.004) {
         zoom.value = zoom.to;
@@ -741,7 +751,22 @@ export class Stage {
     this.on.onPlace(offset.x, offset.y);
     if (this.drag && this.drag.what !== 'knob') this.keepApart(this.drag.what === 'machine' ? this.room.position : this.roomAt(goal));
     const { teaAt } = this;
-    teaAt.set(settle(teaAt.x, this.teaTo.x, 18, 0.01), settle(teaAt.y, this.teaTo.y, 18, 0.01));
+    if (this.drag && this.drag.what !== 'knob') {
+      // In the hand, or pushed aside by the machine
+      teaAt.set(settle(teaAt.x, this.teaTo.x, 18, 0.01), settle(teaAt.y, this.teaTo.y, 18, 0.01));
+      this.teaSpeed.set(0, 0);
+    } else if (!teaAt.equals(this.teaTo)) {
+      busy = true;
+      for (const axis of ['x', 'y'] as const) {
+        const [off, speed] = spring(teaAt[axis] - this.teaTo[axis], this.teaSpeed[axis], 3.5, dt);
+        teaAt[axis] = this.teaTo[axis] + off;
+        this.teaSpeed[axis] = speed;
+      }
+      if (teaAt.distanceTo(this.teaTo) < 0.01 && this.teaSpeed.length() < 0.05) {
+        teaAt.copy(this.teaTo);
+        this.teaSpeed.set(0, 0);
+      }
+    }
     // Pushed across the desk from its own side of the machine
     this.tea.position.set(teaAt.x + (1 - set.tea) * 34 * (teaAt.x + this.room.position.x > 0 ? 1 : -1), DESK, teaAt.y);
 
@@ -900,8 +925,8 @@ export class Stage {
     this.teaTo.copy(this.clearOf(this.teaTo, room));
   }
 
-  /** Find the tea a free place in view, now that the machine is where it is going to be. */
-  private settleTea() {
+  /** Find the tea a free place in view, now that the machine is where it is going to be. It keeps to its side unless told it may go `anywhere`. */
+  private settleTea(anywhere = false) {
     const goal = this.placeAt(this.place.share);
     const room = this.roomAt(goal);
     this.aim(goal.x, this.size.strikeY + goal.y);
@@ -912,7 +937,10 @@ export class Stage {
       const free = this.clearOf(wish, room);
       return { free, off: wish.distanceTo(free) + (this.inView(free, room) ? 0 : 100) + (this.behindSheet(free, room) ? 50 : 0) };
     });
-    this.teaTo.copy((spots.find((s) => s.off < 2) ?? spots.reduce((a, b) => (b.off < a.off ? b : a))).free);
+    const side = (at: THREE.Vector2) => Math.sign(at.x + room.x);
+    const near = anywhere ? spots : spots.filter((s) => side(s.free) === side(this.teaTo));
+    const open = near.length ? near : spots;
+    this.teaTo.copy((open.find((s) => s.off < 2) ?? open.reduce((a, b) => (b.off < a.off ? b : a))).free);
   }
 
   private inView(at: THREE.Vector2, room: THREE.Vector3) {
@@ -929,10 +957,10 @@ export class Stage {
     return at.y + room.z < 0 && glass.y > line.y && Math.abs(glass.x - line.x) < edge;
   }
 
-  private teaInView() {
+  private teaInView(at = this.teaTo) {
     const goal = this.placeAt(this.place.share);
     this.aim(goal.x, this.size.strikeY + goal.y);
-    return this.inView(this.teaTo, this.roomAt(goal));
+    return this.inView(at, this.roomAt(goal));
   }
 
   private reportDesk() {
@@ -1738,6 +1766,7 @@ export class Stage {
       }
       this.canvas.style.cursor = drag.what === 'machine' ? 'grab' : 'pointer';
       if (drag.moved) {
+        this.teaHome = null;
         this.keepApart(this.roomAt(this.placeAt(this.place.share)));
         if (!this.teaInView() || (!this.teaMoved && this.behindSheet(this.teaTo, this.roomAt(this.placeAt(this.place.share))))) this.settleTea();
         this.reportDesk();
@@ -1771,6 +1800,13 @@ function hull(points: { x: number; y: number }[]) {
     return out.slice(0, -1);
   };
   return [...half(sorted), ...half(sorted.reverse())];
+}
+
+/** One step of a critically damped spring: how far off it is now, and how fast it is going. */
+function spring(off: number, speed: number, pull: number, dt: number): [off: number, speed: number] {
+  const c = (speed + pull * off) * dt;
+  const fade = Math.exp(-pull * dt);
+  return [(off + c) * fade, (speed - pull * c) * fade];
 }
 
 /** Paper goes in by turns of the knob, with a new grip between them. */
