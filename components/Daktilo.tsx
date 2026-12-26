@@ -407,15 +407,16 @@ export default function Daktilo() {
    */
   const seat = useEffectEvent((size: number) => {
     seated.current = size;
-    if (stage.current && size > laid.current) return stage.current.lean(size / laid.current);
-    if (size === laid.current) return stage.current?.lean(1);
+    if (stage.current && size > laid.current) return stage.current.lean(size / laid.current, pinching.current);
+    if (size === laid.current) return stage.current?.lean(1, pinching.current);
     // Laying out a page takes a while. A pinch goes on for many frames, so leave it some room to go on.
     laid.current = pinching.current && stage.current ? size * 0.7 : size;
     refit(true);
-    if (size !== laid.current) stage.current?.lean(size / laid.current);
+    stage.current?.lean(size / laid.current, pinching.current);
   });
   const closeness = away ? Math.min(CLOSE.away, settings.size * 0.8) : settings.size;
   const arrive = useEffectEvent(() => {
+    if (pinching.current) return;
     laid.current = seated.current;
     refit(true);
   });
@@ -697,6 +698,7 @@ export default function Daktilo() {
   const pinched = useEffectEvent((by: number) => seat(Math.min(CLOSE.max, Math.max(CLOSE.min, seated.current * Math.exp(by)))));
   const pinchOver = useEffectEvent(() => {
     pinching.current = false;
+    seat(seated.current);
     setAway(false);
     setSettings((now) => ({ ...now, size: seated.current }));
   });

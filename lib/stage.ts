@@ -30,17 +30,17 @@ const POUR_SECONDS = 1.7;
 
 /** Setting up the desk, in seconds: when each part of it starts and ends. */
 const OPENING = {
-  light: [0.1, 2.4], machine: [0.9, 3.3], tea: [3.1, 4.4], sheet: [4.2, 6.2], pour: 4.6, carriage: [6.5, 7.2], end: 7.3,
+  light: [0.1, 2.8], machine: [1.1, 4], tea: [3.8, 5.7], sheet: [5.3, 7.9], pour: 5.8, carriage: [8.2, 9], end: 9.1,
 } as const;
 const FEEDS = 6;
 export type Cue = 'thud' | 'clink' | 'pour' | 'ratchet' | 'return';
 const CUES: [at: number, cue: Cue][] = [
-  [3.2, 'thud'], [4.3, 'clink'], [OPENING.pour, 'pour'], [OPENING.carriage[0], 'return'],
+  [3.85, 'thud'], [5.45, 'clink'], [OPENING.pour, 'pour'], [OPENING.carriage[0], 'return'],
   ...Array.from({ length: FEEDS }, (_, i): [number, Cue] => [OPENING.sheet[0] + ((OPENING.sheet[1] - OPENING.sheet[0]) * i) / FEEDS, 'ratchet']),
 ];
 /** Changing the sheet, in seconds: the old one wound out and taken away, the new one wound in. */
-const CHANGE = { out: 0.5, kept: [0.45, 1.4], crumple: [0.45, 0.95], thrown: [0.95, 1.6], sheet: [1.25, 2.3], end: 2.35 } as const;
-const CHANGE_CLICKS = [0, 0.22, ...Array.from({ length: 5 }, (_, i) => CHANGE.sheet[0] + ((CHANGE.sheet[1] - CHANGE.sheet[0]) * i) / 5)];
+const CHANGE = { out: 0.9, kept: [0.85, 2.4], crumple: [0.85, 1.75], thrown: [1.75, 2.65], sheet: [2.1, 3.7], end: 3.8 } as const;
+const CHANGE_CLICKS = [0, 0.45, ...Array.from({ length: 5 }, (_, i) => CHANGE.sheet[0] + ((CHANGE.sheet[1] - CHANGE.sheet[0]) * i) / 5)];
 /** Paper below the line being written, still around the roller. */
 const TAIL = 2.6;
 export type Fate = 'kept' | 'thrown';
@@ -195,7 +195,7 @@ export class Stage {
   private size = { width: 1, height: 1, scale: 1, strikeY: 0, near: 1 };
   /** The same as the text is laid out. While the camera moves the two differ by `zoom`. */
   private laid = { scale: 1, near: 1 };
-  private zoom = { value: 1, to: 1 };
+  private zoom = { value: 1, to: 1, speed: 0, pull: 3 };
   private strikeY = 0;
   private shift = { value: 0, from: 0, to: 0, start: 0, time: 0, move: 'step' as Move };
   private point = { value: 0, to: 0 };
@@ -449,7 +449,7 @@ export class Stage {
     return {
       light: smootherstep(t, ...OPENING.light),
       machine: part(OPENING.machine),
-      tea: 1 - (1 - part(OPENING.tea)) ** 3,
+      tea: smootherstep(t, ...OPENING.tea),
       sheet: woundIn(t, OPENING.sheet, FEEDS),
       carriage: smootherstep(t, ...OPENING.carriage),
       near: smootherstep(t, 0, OPENING.end),
@@ -532,9 +532,10 @@ export class Stage {
     this.wake();
   }
 
-  /** Move the camera until everything looks `k` times as large as the text is laid out. */
-  lean(k: number) {
+  /** Move the camera until everything looks `k` times as large as the text is laid out. A pinch is followed closely. */
+  lean(k: number, pinched: boolean) {
     this.zoom.to = k;
+    this.zoom.pull = pinched ? 14 : 3;
     if (this.calm.matches) this.zoom.value = k;
     this.wake();
   }
@@ -708,11 +709,24 @@ export class Stage {
     const { zoom } = this;
     if (zoom.value !== zoom.to) {
       const before = size.scale;
-      zoom.value = settle(zoom.value, zoom.to, 7, 0.002);
+      // A soft spring: it sets off gently, settles gently, and can change its mind on the way.
+      // Slow frames, while the text is laid out, hold it up instead of making it skip.
+      const step = Math.min(dt, 1 / 30);
+      const off = Math.log(zoom.value / zoom.to);
+      const c = (zoom.speed + zoom.pull * off) * step;
+      const fade = Math.exp(-zoom.pull * step);
+      const left = (off + c) * fade;
+      zoom.speed = (zoom.speed - zoom.pull * c) * fade;
+      busy = true;
+      if (Math.abs(left) < 0.0008 && Math.abs(zoom.speed) < 0.004) {
+        zoom.value = zoom.to;
+        zoom.speed = 0;
+      } else zoom.value = zoom.to * Math.exp(left);
       this.see(zoom.value);
       this.regard(before);
     }
-    if (zoom.value === zoom.to && zoom.to !== 1) this.on.onCloser();
+    // Almost there: lay the text out at its final size, so the letters are sharp for the last of the way.
+    if (zoom.to !== 1 && Math.abs(zoom.value / zoom.to - 1) < 0.015) this.on.onCloser();
     const tall = this.rise * zoom.value;
 
     // Machine on the desk. Pulling it closer moves the desk away underneath, and the camera
