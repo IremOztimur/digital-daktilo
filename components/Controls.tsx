@@ -169,6 +169,10 @@ export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
         <input type="checkbox" checked={settings.keys} onChange={(e) => onChange({ keys: e.target.checked })} />
         <span>Show the keyboard</span>
       </label>
+      <p className="credit">
+        You are hearing an Erika 5 from 1940, <a href="https://commons.wikimedia.org/wiki/File:WWS_Typewriter.ogg" target="_blank" rel="noreferrer">recorded</a> by
+        Konrad Gutkowski for Work With Sounds (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), cut and filtered.
+      </p>
     </aside>
   );
 }

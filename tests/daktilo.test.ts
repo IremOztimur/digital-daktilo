@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { KEY_ROWS, keyFor } from '../lib/keys.ts';
-import { describeStrike, VOICES } from '../lib/sound.ts';
+import { SAMPLES } from '../lib/samples.ts';
+import { describeStrike, pickTake, VOICES } from '../lib/sound.ts';
 import { blankSheet, fileName, lastSheet, listSheets, saveSheet, sheetTitle, toMarkdown } from '../lib/sheets.ts';
 
 const mean = (n: number, f: () => number) => Array.from({ length: n }, f).reduce((a, b) => a + b) / n;
@@ -13,19 +14,37 @@ test('the same key never sounds identical twice', () => {
   assert.equal(heard.size, 200);
 });
 
-test('strikes vary within a gentle range', () => {
-  for (let i = 0; i < 2000; i++) {
-    const s = describeStrike('k', VOICES.brick, 500, Math.random());
-    assert.ok(s.level > 0.4 && s.level < 1.2, `level ${s.level}`);
-    assert.ok(Math.abs(s.thumpHz / VOICES.brick.thumpHz - 1) < 0.2);
-    assert.ok(Math.abs(s.pan) <= 0.34);
-  }
+test('velocity is random but human: spread out, centred, never silent', () => {
+  const v = Array.from({ length: 4000 }, () => describeStrike('k', VOICES.brick, 200).velocity);
+  const avg = v.reduce((a, b) => a + b) / v.length;
+  const deviation = Math.sqrt(v.reduce((a, b) => a + (b - avg) ** 2, 0) / v.length);
+  assert.ok(avg > 0.35 && avg < 0.7, `mean ${avg}`);
+  assert.ok(deviation > 0.07 && deviation < 0.2, `deviation ${deviation}`);
+  assert.ok(Math.min(...v) >= 0.1 && Math.max(...v) <= 1);
+});
+
+test('a harder strike is louder and brighter', () => {
+  const s = Array.from({ length: 200 }, () => describeStrike('k', VOICES.pistachio, 200)).sort((a, b) => a.velocity - b.velocity);
+  assert.ok(s[199].gain > s[0].gain && s[199].cutoff > s[0].cutoff);
+});
+
+test('little fingers hit more softly than forefingers', () => {
+  const edge = mean(800, () => describeStrike('f', VOICES.pistachio, 200).velocity);
+  const middle = mean(800, () => describeStrike('d', VOICES.pistachio, 200).velocity);
+  assert.ok(edge < middle);
+});
+
+test('no recording comes round again within the last few strikes', () => {
+  const recent: number[] = [];
+  const takes = Array.from({ length: 500 }, () => pickTake(SAMPLES.down.length, recent));
+  takes.forEach((take, i) => assert.ok(!takes.slice(Math.max(0, i - 8), i).includes(take)));
+  assert.equal(new Set(takes).size, SAMPLES.down.length);
 });
 
 test('fast typing is quieter than slow typing', () => {
-  const fast = mean(500, () => describeStrike('e', VOICES.pistachio, 60).level);
-  const slow = mean(500, () => describeStrike('e', VOICES.pistachio, 600).level);
-  assert.ok(fast < slow * 0.65);
+  const fast = mean(500, () => describeStrike('e', VOICES.pistachio, 60).gain);
+  const slow = mean(500, () => describeStrike('e', VOICES.pistachio, 600).gain);
+  assert.ok(fast < slow * 0.85);
 });
 
 test('every key is on the machine, including Turkish capitals', () => {
