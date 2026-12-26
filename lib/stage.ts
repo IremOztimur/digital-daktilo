@@ -28,6 +28,19 @@ const SAUCER = 3.36 * TEA_SIZE;
 const SIP = { reach: 0.65, grip: 0.8, lift: 1.65, tip: 2.1, drain: 3.0, level: 3.4, down: 4.25, open: 4.45, gone: 5.1 };
 const POUR_SECONDS = 1.7;
 
+/** Setting up the desk, in seconds: when each part of it starts and ends. */
+const OPENING = {
+  light: [0.1, 2.4], machine: [0.9, 3.3], tea: [3.1, 4.4], sheet: [4.2, 6.2], pour: 4.6, carriage: [6.5, 7.2], end: 7.3,
+} as const;
+const FEEDS = 6;
+export type Cue = 'thud' | 'clink' | 'pour' | 'ratchet' | 'return';
+const CUES: [at: number, cue: Cue][] = [
+  [3.2, 'thud'], [4.3, 'clink'], [OPENING.pour, 'pour'], [OPENING.carriage[0], 'return'],
+  ...Array.from({ length: FEEDS }, (_, i): [number, Cue] => [OPENING.sheet[0] + ((OPENING.sheet[1] - OPENING.sheet[0]) * i) / FEEDS, 'ratchet']),
+];
+/** Everything in its place. */
+const SET = { light: 1, machine: 1, tea: 1, sheet: 1, carriage: 1, near: 1 };
+
 /** Places for the tea, as shares of the window, in order of preference. */
 const TEA_SPOTS = [[0.135, 0.36], [0.865, 0.36], [0.13, 0.86], [0.87, 0.86]];
 
@@ -84,6 +97,10 @@ interface Callbacks {
   /** Seconds from now until the sip, the swallow, and the glass back on its saucer. */
   onSip(sip: number, swallow: number, down: number): void;
   onPour(seconds: number): void;
+  /** Something was put down, turned or poured while the desk is being set up. */
+  onCue(cue: Cue): void;
+  /** The desk is ready to write at. */
+  onReady(): void;
 }
 
 interface Drag {
@@ -130,6 +147,9 @@ export class Stage {
   private teaGlow!: THREE.MeshBasicMaterial;
   private glow = 1;
   private tea = new THREE.Group();
+  private teaAt = new THREE.Vector2();
+  private opening: { t: number; rate: number } | null = null;
+  private levels = { sun: 0, lamp: 0, sky: 0, room: 0, back: new THREE.Color() };
   private cup = new THREE.Group();
   private liquid = new Tea();
   private brew!: THREE.Mesh;
@@ -206,10 +226,41 @@ export class Stage {
     this.machine.name = this.carriage.name = 'machine';
     this.scene.add(this.room, this.machine, this.carriage);
     this.listen();
-    // Skinning the hand takes a moment; do it once the first page is up.
-    const soon = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1200));
-    soon(() => !this.listeners.signal.aborted && this.readyHand(), { timeout: 2500 });
     void this.drawLettering();
+  }
+
+  /** Skinning the hand takes a moment, so it waits until nothing else is going on. */
+  prepareHand() {
+    const soon = window.requestIdleCallback ?? ((run: () => void) => setTimeout(run, 1200));
+    soon(() => !this.listeners.signal.aborted && (this.readyHand(), void this.rehearse()), { timeout: 2500 });
+  }
+
+  /** Set the desk up from nothing: light, machine, tea, paper. */
+  async open() {
+    if (this.calm.matches) return this.on.onReady();
+    this.clearDesk();
+    // Whatever takes a moment (the hand, the shaders) is done while the room is still dark.
+    this.readyHand();
+    await Promise.race([this.rehearse(), new Promise((done) => setTimeout(done, 2500))]);
+    if (this.opening && !this.opening.rate) this.opening.rate = 1;
+    this.wake();
+  }
+
+  /** A dark room and an empty desk, until open() begins. */
+  clearDesk() {
+    this.sip = null;
+    if (this.hand) this.hand.visible = false;
+    this.refill = null;
+    this.level = 0.5;
+    this.opening = { t: 0, rate: 0 };
+    this.light(0);
+    this.wake();
+  }
+
+  /** Somebody can't wait to write. */
+  hurry() {
+    if (this.opening) this.opening.rate = 16;
+    this.wake();
   }
 
   // ---- What the page tells the machine -------------------------------------------------
@@ -222,20 +273,67 @@ export class Stage {
     this.keyPaint.color.set(paint.key);
     this.chrome.color.set(paint.metal);
     this.accent.color.set(paint.ribbon);
-    this.sun.intensity = lamp ? 0 : 2.5;
-    this.lamp.intensity = lamp ? 3.4 : 0;
+    this.levels = { sun: 2.5, lamp: 3.4, sky: lamp ? 0.16 : 0.6, room: lamp ? 0.14 : 0.36, back: new THREE.Color(lamp ? '#14110f' : '#4a3527') };
     // A light that is off still costs every pixel, unless it is taken out.
     this.sun.visible = this.sun.castShadow = !lamp;
     this.lamp.visible = this.lamp.castShadow = lamp;
     this.casement.visible = !lamp;
     this.glow = lamp ? 0.4 : 0.75;
-    this.sky.intensity = lamp ? 0.16 : 0.6;
-    this.scene.environmentIntensity = lamp ? 0.14 : 0.36;
-    this.scene.background = new THREE.Color(lamp ? '#14110f' : '#4a3527');
+    this.light(this.stageOpening().light);
     // The new light has to have been drawn once before shaders can be prepared for it.
     if (relit && this.hand) setTimeout(() => !this.listeners.signal.aborted && void this.rehearse(), 300);
     void this.drawLettering();
     this.wake();
+  }
+
+  /** 0 is a dark room, 1 the light it is meant to have. */
+  private light(k: number) {
+    const { levels } = this;
+    this.sun.intensity = levels.sun * k;
+    this.lamp.intensity = levels.lamp * k;
+    // The room answers a little later than the lamp.
+    this.sky.intensity = levels.sky * (0.12 + 0.88 * k * k);
+    this.scene.environmentIntensity = levels.room * (0.12 + 0.88 * k * k);
+    this.scene.background = levels.back.clone().multiplyScalar(0.12 + 0.88 * k);
+  }
+
+  /** How far each part of the desk has come, 0 to 1. */
+  private stageOpening() {
+    if (!this.opening) return SET;
+    const { t } = this.opening;
+    const { smootherstep, clamp } = THREE.MathUtils;
+    const part = ([from, to]: readonly [number, number]) => clamp((t - from) / (to - from), 0, 1);
+    // Paper goes in by turns of the knob, with a new grip between them.
+    const turns = part(OPENING.sheet) * FEEDS;
+    const turn = Math.floor(turns);
+    return {
+      light: smootherstep(t, ...OPENING.light),
+      machine: part(OPENING.machine),
+      tea: 1 - (1 - part(OPENING.tea)) ** 3,
+      sheet: Math.min(1, (turn + smootherstep(turns - turn, 0, 0.75)) / FEEDS),
+      carriage: smootherstep(t, ...OPENING.carriage),
+      near: smootherstep(t, 0, OPENING.end),
+    };
+  }
+
+  private advanceOpening(dt: number) {
+    const { opening } = this;
+    if (!opening) return;
+    const before = opening.t;
+    opening.t += dt * opening.rate;
+    const hurried = opening.rate > 1;
+    for (const [at, cue] of CUES) {
+      if (hurried || at <= before || at > opening.t) continue;
+      if (cue === 'pour') this.refill = this.now;
+      if (cue === 'return') this.pull = { start: this.now, slide: OPENING.carriage[1] - OPENING.carriage[0] - LEVER_SECONDS };
+      this.on.onCue(cue);
+    }
+    if (opening.t < OPENING.end) return;
+    this.opening = null;
+    this.refill = null;
+    this.level = FULL;
+    this.light(1);
+    this.on.onReady();
   }
 
   setPaper(id: PaperId) {
@@ -250,6 +348,8 @@ export class Stage {
 
   /** `paperPx` is the width of the text sheet; everything else is scaled to match it. */
   layout(width: number, height: number, strikeY: number, paperPx: number) {
+    // A hidden page has no size, and nothing should be moved to fit it.
+    if (!width || !height) return;
     const first = this.strikeY === 0;
     this.size = { width, height, scale: paperPx / PAPER_WIDTH, strikeY };
     if (first || this.calm.matches) this.strikeY = strikeY;
@@ -265,7 +365,7 @@ export class Stage {
     const place = this.placeAt(this.place.share);
     if (first) Object.assign(this.place, place);
     if (!this.teaMoved || !this.teaInView()) this.settleTea();
-    if (first) this.tea.position.set(this.teaTo.x, DESK, this.teaTo.y);
+    if (first) this.teaAt.copy(this.teaTo);
     this.wake();
   }
 
@@ -402,7 +502,10 @@ export class Stage {
     const dt = Math.min(0.05, this.timer.getDelta());
     this.now = this.clock();
     const { now, size, shift, point } = this;
-    let busy = false;
+    this.advanceOpening(dt);
+    const set = this.stageOpening();
+    let busy = this.opening !== null;
+    if (this.opening) this.light(set.light);
     const settle = (from: number, to: number, rate: number, close: number) => {
       const next = damp(from, to, rate, dt);
       if (Math.abs(next - to) < close) return to;
@@ -421,9 +524,15 @@ export class Stage {
     this.room.position.copy(this.roomAt(offset));
     this.on.onPlace(offset.x, offset.y);
     if (this.drag && this.drag.what !== 'knob') this.keepApart(this.drag.what === 'machine' ? this.room.position : this.roomAt(goal));
-    const { tea } = this;
-    tea.position.x = settle(tea.position.x, this.teaTo.x, 18, 0.01);
-    tea.position.z = settle(tea.position.z, this.teaTo.y, 18, 0.01);
+    const { teaAt } = this;
+    teaAt.set(settle(teaAt.x, this.teaTo.x, 18, 0.01), settle(teaAt.y, this.teaTo.y, 18, 0.01));
+    // Pushed across the desk from its own side of the machine
+    this.tea.position.set(teaAt.x + (1 - set.tea) * 34 * (teaAt.x + this.room.position.x > 0 ? 1 : -1), DESK, teaAt.y);
+
+    // Carried in low over the near edge of the desk, then let down on its feet
+    const carry = 1 - THREE.MathUtils.smootherstep(set.machine, 0, 0.8);
+    const hold = 1 - THREE.MathUtils.smoothstep(set.machine, 0.62, 0.96);
+    this.machine.position.set(0, hold * 3.4, carry * 48);
 
     // Carriage
     const { escape } = this;
@@ -439,12 +548,14 @@ export class Stage {
     const eased = shift.move === 'return' ? t * t * (2.2 - 1.2 * t) : 1 - (1 - t) ** 3;
     if (!escape) shift.value = shift.from + (shift.to - shift.from) * eased;
     if (t < 1) busy = true;
-    this.carriage.position.x = shift.value / size.scale;
+    this.carriage.position.copy(this.machine.position).setX((shift.value / size.scale) * set.carriage);
     this.on.onCarriage(shift.value);
 
     // Roller, lever, guide
     // The sheet can't slip on the rubber, so the roller turns exactly as far as it is fed.
-    this.roller.rotation.x = -((this.rise / size.scale / ROLLER) % (Math.PI * 2));
+    const rise = this.rise * set.sheet;
+    this.curl.visible = rise > 0;
+    this.roller.rotation.x = -((rise / size.scale / ROLLER) % (Math.PI * 2));
     const pulled = now - this.pull.start;
     const stop = LEVER_SECONDS + this.pull.slide;
     const swing = pulled < stop
@@ -491,16 +602,16 @@ export class Stage {
     // Sheet
     this.strikeY = settle(this.strikeY, size.strikeY, 9, 0.4);
     const strikeY = this.strikeY + offset.y;
-    const visible = Math.min(this.rise, strikeY + 60) / size.scale;
+    const visible = Math.min(rise, strikeY + 60) / size.scale;
     this.sheet.visible = visible > 0.01;
     this.sheet.scale.y = Math.max(0.01, visible);
     this.sheet.position.copy(UP).multiplyScalar(visible / 2);
     const grain = this.sheet.material.map!;
     grain.repeat.set(PAPER_WIDTH / 9, visible / 9);
-    grain.offset.y = -(this.rise / size.scale / 9) % 1;
-    if (this.rise > strikeY + 60) grain.offset.y += (this.rise / size.scale - visible) / 9;
+    grain.offset.y = -(rise / size.scale / 9) % 1;
+    if (rise > strikeY + 60) grain.offset.y += (rise / size.scale - visible) / 9;
 
-    this.aim(offset.x, strikeY);
+    this.aim(offset.x, strikeY, 1.5 - 0.5 * set.near);
     const drinking = this.moveTea();
     if (drinking) busy = true;
 
@@ -513,14 +624,14 @@ export class Stage {
   };
 
   /** Camera: square to the sheet, slid so the strike point lands on its place on screen. */
-  private aim(x: number, strikeY: number) {
+  private aim(x: number, strikeY: number, back = 1) {
     const { size, camera } = this;
     const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
     const distance = size.height / (2 * size.scale * half);
     const centre = UP.clone().multiplyScalar((strikeY - size.height / 2) / size.scale);
     centre.x -= x / size.scale;
     camera.aspect = size.width / size.height;
-    camera.position.copy(centre).addScaledVector(OUT, distance);
+    camera.position.copy(centre).addScaledVector(OUT, distance * back);
     camera.lookAt(centre);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
@@ -617,7 +728,6 @@ export class Stage {
     this.hand.visible = false;
     this.hand.traverse(untouchable);
     this.cup.add(this.hand);
-    void this.rehearse();
     return this.hand;
   }
 
@@ -664,7 +774,7 @@ export class Stage {
 
   private drink() {
     const now = this.clock();
-    if (this.sip || this.refill !== null) return;
+    if (this.opening || this.sip || this.refill !== null) return;
     if (isEmpty(this.level)) {
       this.refill = now;
       this.on.onPour(this.calm.matches ? 0.5 : POUR_SECONDS);
@@ -882,7 +992,8 @@ export class Stage {
     const casement = new THREE.Group();
     casement.position.copy(this.sun.position).multiplyScalar(0.55);
     casement.lookAt(this.sun.position);
-    const timber = new THREE.MeshBasicMaterial();
+    // The opening looks from far enough back to see the bars themselves, so only their shadow is drawn.
+    const timber = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
     for (const [x, y, w, h] of [[-15, 0, 2.2, 80], [15.5, 0, 2.2, 80], [0, 13.5, 80, 2.2], [0, -17, 80, 2.2]]) {
       const bar = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.5), timber);
       bar.position.set(x, y, 0);
@@ -1340,7 +1451,7 @@ export class Stage {
     this.canvas.addEventListener('pointerdown', (e) => {
       // Keep the caret where it is.
       e.preventDefault();
-      if (e.button !== 0 || this.drag) return;
+      if (e.button !== 0 || this.drag || this.opening) return;
       const hit = this.pick(e);
       if (hit === 'knob') {
         this.turned = 0;

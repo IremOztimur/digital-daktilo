@@ -24,7 +24,7 @@
   /* How far the machine has been dragged from its usual place */
   --desk-x: 0px;
   --desk-y: 0px;
-  --rest: 0.46;
+  --rest: 0.42;
   --strike: calc(var(--h) * var(--rest) + var(--desk-y));
   --shift: 0px;
   --chrome: #1d2426;
@@ -102,6 +102,12 @@
 .fresh { animation: land 34ms step-end; }
 @keyframes land { from { opacity: 0; } }
 .struck::after { content: attr(data-over); position: absolute; left: 0; bottom: 0; line-height: 1; text-indent: 0; }
+
+/* While the desk is being set up, there is only the desk */
+.room[aria-busy], .room[data-opening] { background: #0c0908; }
+.carriage { transition: opacity 700ms; }
+.room[data-opening] :is(.carriage, .controls) { opacity: 0; transition: none; }
+.room[data-opening] :is(.carriage, .controls) * { pointer-events: none; }
 
 /* The controls leave while you write */
 .controls {
@@ -187,6 +193,7 @@
 .volume input { width: 100%; }
 .switch { margin: 10px 0 18px; }
 .desk { margin: 6px 0 20px; }
+.desk .switch { margin: 0; }
 .desk button { min-height: 40px; margin-top: 8px; padding: 0 14px; border: 1px solid currentColor; border-radius: 8px; cursor: pointer; }
 .credit { font-size: 14px; }
 .credit a { text-decoration: underline; text-underline-offset: 2px; }

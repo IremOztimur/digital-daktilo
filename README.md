@@ -3,6 +3,7 @@
 A quiet typewriter for the browser. The strike point stays where it is and the paper moves, as on the real thing.
 
 - A 3D machine in three.js: typebars, ribbon, roller and return lever all move. Click its keys or its lever if you like. The text on the sheet is real, selectable text.
+- The desk sets itself up when you arrive: light, machine, tea, paper. Any key or click finishes it at once; Adjust can turn it off or play it again.
 - Turkish F keyboard on screen. Type on whatever keyboard you have; the matching key goes down and stays down until you let go.
 - Recorded sound, with a random but human velocity: harder strikes are louder, brighter and swing faster; little fingers and fast passages are softer; no recording repeats within the last few strikes.
 - A bell before the margin, and optional rain at the window.

@@ -79,10 +79,11 @@ interface AdjustProps {
   onChange(patch: Partial<Settings>): void;
   onTry(): void;
   onTidy(): void;
+  onOpening(): void;
   onClosed(): void;
 }
 
-export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustProps) {
+export function Adjust({ settings, onChange, onTry, onTidy, onOpening, onClosed }: AdjustProps) {
   function choice<K extends 'carriage' | 'margin' | 'light'>(
     name: K,
     legend: string,
@@ -175,6 +176,13 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
       <div className="desk">
         <p>Drag the machine or the tea to move it. Click the tea to take a sip. To go back up the page, turn the knob beside the roller or use the arrow keys.</p>
         <button onClick={onTidy}>Put everything back</button>
+      </div>
+      <div className="desk">
+        <label className="switch">
+          <input type="checkbox" checked={settings.opening} onChange={(e) => onChange({ opening: e.target.checked })} />
+          <span>Set up the desk when I arrive</span>
+        </label>
+        <button onClick={onOpening}>Set it up now</button>
       </div>
       <label className="volume">
         <span>Key sound {settings.volume === 0 && <small>silent</small>}</span>

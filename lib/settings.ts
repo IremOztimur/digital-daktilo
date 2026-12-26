@@ -13,6 +13,8 @@ export interface Settings {
   keys: boolean;
   light: 'clock' | 'day' | 'lamp';
   rain: boolean;
+  /** Watch the desk being set up on every visit. */
+  opening: boolean;
 }
 
 const KEY = 'daktilo.settings';
@@ -29,6 +31,7 @@ export function loadSettings(): Settings {
     keys: true,
     light: 'clock',
     rain: false,
+    opening: true,
   };
   try {
     const kept = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };

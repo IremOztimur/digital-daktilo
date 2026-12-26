@@ -20,9 +20,9 @@ const LINE_WIDTH = 62;
 /** Distance from the bottom of the text window to the middle of the line being written. */
 const LINE_FOOT = 26;
 
-/** Size of the machine at which it fills a window like this one, without losing its keys. */
+/** Size of the machine that leaves some desk around it, and room for the tea, in a window like this one. */
 function fitZoom(width: number, height: number) {
-  return width > 720 && height > 520 ? Math.min(2, Math.max(0.8, Math.min(width / 1115, height / 800))) : 1;
+  return width > 720 && height > 520 ? Math.min(1.8, Math.max(0.78, Math.min(width / 1330, height / 945))) : 1;
 }
 
 /** One key on the page. */
@@ -45,6 +45,7 @@ export default function Daktilo() {
   const [lampHour, setLampHour] = useState(isLampHour);
   const [notice, setNotice] = useState('');
   const [flat, setFlat] = useState(false);
+  const [opening, setOpening] = useState(() => settings.opening && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sound] = useState(() => new DaktiloSound());
 
   const room = useRef<HTMLElement>(null);
@@ -289,6 +290,12 @@ export default function Daktilo() {
     showSheet();
   });
 
+  const hush = useEffectEvent((built: Stage) => opening && built.clearDesk());
+  const begin = useEffectEvent((built: Stage) => {
+    if (opening) void built.open();
+    else built.prepareHand();
+  });
+
   useEffect(() => {
     locked.current = (char) => atMargin(char);
   }, []);
@@ -328,18 +335,46 @@ export default function Daktilo() {
         },
         onSip: (sip, swallow, down) => sound.drink(sip, swallow, down),
         onPour: (seconds) => sound.pour(seconds),
+        onCue: (cue) => {
+          // Before the first click or key the browser keeps sound back, and would play it all at once later.
+          if (!navigator.userActivation?.hasBeenActive) return;
+          if (cue === 'thud') sound.thud();
+          else if (cue === 'clink') sound.clink();
+          else if (cue === 'pour') sound.pour(1.7);
+          else if (cue === 'ratchet') sound.roll();
+          else sound.carriageReturn(0.5, true);
+        },
+        onReady: () => {
+          setOpening(false);
+          view.current?.focus();
+        },
       }, loadDesk());
     } catch {
-      queueMicrotask(() => setFlat(true));
+      queueMicrotask(() => {
+        setFlat(true);
+        setOpening(false);
+      });
       return;
     }
     stage.current = built;
+    hush(built);
     dress();
+    // The sheet is measured in letters, so wait until they are the right ones.
+    void document.fonts.ready.then(() => stage.current === built && begin(built));
     return () => {
       stage.current = null;
       built.dispose();
     };
   }, [letGo, sound, typeKey]);
+
+  // Any key or click finishes setting up at once. The key itself is still typed.
+  useEffect(() => {
+    if (!opening) return;
+    const hurry = () => stage.current?.hurry();
+    const events = ['pointerdown', 'keydown', 'wheel'] as const;
+    events.forEach((type) => window.addEventListener(type, hurry, { capture: true, passive: true }));
+    return () => events.forEach((type) => window.removeEventListener(type, hurry, true));
+  }, [opening]);
 
   useEffect(() => {
     let shifted = false;
@@ -596,6 +631,7 @@ export default function Daktilo() {
       data-light={lamp ? 'lamp' : 'day'}
       data-keys={settings.keys ? 'shown' : 'hidden'}
       data-flat={flat || undefined}
+      data-opening={opening || undefined}
       onPointerMove={() => delete room.current?.dataset.writing}
     >
       <canvas className="stage" ref={canvas} aria-hidden="true" />
@@ -649,6 +685,12 @@ export default function Daktilo() {
         }}
         onTry={() => setTimeout(() => [0, 130, 290].forEach((ms, i) => setTimeout(() => press('dak'[i]), ms)))}
         onTidy={() => stage.current?.tidy()}
+        onOpening={() => {
+          document.getElementById('adjust')?.hidePopover();
+          if (!stage.current) return;
+          setOpening(true);
+          void stage.current.open();
+        }}
         onClosed={refocus}
       />
       <LetterPanel machine={settings.machine} page={snapshot} onSent={() => sound.bell()} onClosed={refocus} />
