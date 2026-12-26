@@ -3,7 +3,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { KEY_ROWS, keyFor } from './keys';
-import type { MachineId } from './sound';
+import { impactSeconds, LEVER_SECONDS, type MachineId } from './sound';
 
 /*
  * The strike point is the origin: x right, y up, z towards the typist. One unit is about
@@ -32,14 +32,26 @@ interface Key {
   speed: number;
   down: boolean;
   bar: number;
-  /** Set when the machine lets go by itself (paste, touch, held modifier). */
+  /** When it may come back up; Infinity while a finger is on it. */
   until: number;
 }
 
 interface Swing {
   bar: number;
   start: number;
-  time: number;
+  impact: number;
+  /** When the finger left the key. Until then the bar hangs just off the paper. */
+  freed: number;
+}
+
+/**
+ * One letter of carriage travel. The escapement lets go in two bites: a slip as the type
+ * reaches the paper, and the rest of the space only when the key comes back up.
+ */
+interface Escape {
+  base: number;
+  slip: number;
+  to: number;
 }
 
 interface Callbacks {
@@ -81,6 +93,7 @@ export class Stage {
   private lamp = new THREE.SpotLight('#ffdcb4', 0, 0, 0.62, 0.9, 0);
   private sky = new THREE.HemisphereLight('#dfe9f2', '#8a6a4c', 0.7);
   private casement!: THREE.Group;
+  private teaGlow!: THREE.MeshBasicMaterial;
   private environment: THREE.WebGLRenderTarget;
   private ray = new THREE.Raycaster();
   private hot: THREE.Object3D[] = [];
@@ -94,8 +107,12 @@ export class Stage {
   private strikeY = 0;
   private shift = { value: 0, from: 0, to: 0, start: 0, time: 0, move: 'step' as Move };
   private point = { value: 0, to: 0 };
-  private turn = { value: 0, to: 0 };
-  private pull = { start: -10 };
+  private pull = { start: -10, slide: 0 };
+  private escape: Escape | null = null;
+  private impactAt = 0;
+  private looseAt = 0;
+  private struck = '';
+  private shifted = { value: 0, to: 0 };
   private lift = 0;
   private spin = 0;
   private rise = 0;
@@ -107,6 +124,8 @@ export class Stage {
   ) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.toneMapping = THREE.NeutralToneMapping;
+    // Seeing the desk through the tea costs a second render of the scene; a small one is plenty.
+    this.renderer.transmissionResolutionScale = 0.3;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.timer.connect(document);
@@ -140,6 +159,7 @@ export class Stage {
     this.sun.castShadow = !lamp;
     this.lamp.castShadow = lamp;
     this.casement.visible = !lamp;
+    this.teaGlow.opacity = lamp ? 0.4 : 0.75;
     this.sky.intensity = lamp ? 0.16 : 0.6;
     this.scene.environmentIntensity = lamp ? 0.14 : 0.36;
     this.scene.background = new THREE.Color(lamp ? '#14110f' : '#4a3527');
@@ -167,11 +187,21 @@ export class Stage {
 
   moveCarriage(px: number, move: Move, seconds: number) {
     const { shift } = this;
+    this.escape = null;
     shift.from = shift.value;
     shift.to = px;
     shift.move = move;
-    shift.start = this.clock() + (move === 'return' ? 0.09 : 0);
+    shift.start = this.clock() + (move === 'return' ? LEVER_SECONDS : 0);
     shift.time = this.calm.matches ? 0 : seconds;
+    this.wake();
+  }
+
+  /** Advance one space the way the escapement does, timed by the last key struck. */
+  advance(px: number) {
+    if (this.calm.matches) return this.moveCarriage(px, 'step', 0);
+    const base = this.escape?.to ?? this.shift.to;
+    this.escape = { base, slip: base + (px - base) * 0.22, to: px };
+    this.shift.to = px;
     this.wake();
   }
 
@@ -181,29 +211,44 @@ export class Stage {
     this.wake();
   }
 
-  feedLine(lines: number) {
-    this.turn.to += lines * 0.55;
+  /** The hand pushes the lever, and keeps pushing until the carriage meets its stop. */
+  pullLever(slide: number) {
+    this.pull = { start: this.clock(), slide };
     this.wake();
   }
 
-  pullLever() {
-    this.pull.start = this.clock();
+  /** Capitals: the whole basket of type drops, so the other face of each slug lands. */
+  setShift(on: boolean, side: 'shiftL' | 'shiftR' = 'shiftL') {
+    this.shifted.to = on ? 1 : 0;
+    for (const name of ['shiftL', 'shiftR']) {
+      const key = this.keys.get(name)!;
+      key.down = on && name === side;
+      key.speed = 40;
+      key.until = key.down ? Infinity : 0;
+    }
     this.wake();
   }
 
-  /** `held` keys stay down until release(); the rest spring back by themselves. */
-  strike(char: string, velocity: number, held: boolean) {
+  /** The key stays down until release(). */
+  strike(char: string, velocity: number) {
     const key = this.keys.get(keyFor(char));
     if (!key) return;
     const now = this.clock();
     key.down = true;
     key.speed = 55 + velocity * 70;
-    key.until = held ? Infinity : now + 0.07;
-    this.spin += 0.09;
-    if (keyFor(char) !== SPACE && !this.calm.matches) {
+    key.until = Infinity;
+    this.struck = keyFor(char);
+    this.looseAt = Infinity;
+    // The space bar trips the escapement directly: no typebar, no ribbon, nothing to wait for.
+    const space = this.struck === SPACE;
+    const impact = space ? 0.012 : impactSeconds(velocity);
+    this.impactAt = now + impact;
+    if (!space) this.spin += 0.09;
+    if (!space && !this.calm.matches) {
       // A bar struck again starts over; every other one finishes its own way back.
       this.swings = this.swings.filter((s) => s.bar !== key.bar);
-      this.swings.push({ bar: key.bar, start: now, time: 0.15 - velocity * 0.05 });
+      for (const s of this.swings) s.freed = Math.min(s.freed, now);
+      this.swings.push({ bar: key.bar, start: now, impact, freed: Infinity });
     }
     this.wake();
   }
@@ -211,8 +256,11 @@ export class Stage {
   release(char: string) {
     const key = this.keys.get(char);
     if (!key) return;
-    // Even the quickest tap reaches the bottom.
-    key.until = this.clock() + 0.03;
+    // Even the quickest tap reaches the bottom, and the type always reaches the paper.
+    const now = this.clock();
+    key.until = now + 0.03;
+    for (const s of this.swings) if (s.bar === key.bar && char !== SPACE) s.freed = Math.min(s.freed, now);
+    if (char === this.struck) this.looseAt = Math.max(now, this.impactAt + 0.012);
     this.wake();
   }
 
@@ -254,7 +302,7 @@ export class Stage {
     this.timer.update();
     const dt = Math.min(0.05, this.timer.getDelta());
     this.now = this.clock();
-    const { now, size, shift, point, turn } = this;
+    const { now, size, shift, point } = this;
     let busy = false;
     const settle = (from: number, to: number, rate: number, close: number) => {
       const next = damp(from, to, rate, dt);
@@ -264,19 +312,33 @@ export class Stage {
     };
 
     // Carriage
+    const { escape } = this;
+    if (escape) {
+      const goal = now < this.impactAt ? escape.base : now < this.looseAt ? escape.slip : escape.to;
+      shift.value = settle(shift.value, goal, goal === escape.to ? 85 : 130, 0.15);
+      if (now < this.impactAt || (now < this.looseAt && this.looseAt < Infinity)) busy = true;
+      if (goal === escape.to && shift.value === goal) this.escape = null;
+      shift.from = shift.to;
+      shift.time = 0;
+    }
     const t = shift.time ? THREE.MathUtils.clamp((now - shift.start) / shift.time, 0, 1) : 1;
     const eased = shift.move === 'return' ? t * t * (2.2 - 1.2 * t) : 1 - (1 - t) ** 3;
-    shift.value = shift.from + (shift.to - shift.from) * eased;
+    if (!escape) shift.value = shift.from + (shift.to - shift.from) * eased;
     if (t < 1) busy = true;
     this.carriage.position.x = shift.value / size.scale;
     this.on.onCarriage(shift.value);
 
     // Roller, lever, guide
-    turn.value = settle(turn.value, turn.to, 22, 0.002);
-    this.roller.rotation.x = -turn.value;
+    // The sheet can't slip on the rubber, so the roller turns exactly as far as it is fed.
+    this.roller.rotation.x = -((this.rise / size.scale / ROLLER) % (Math.PI * 2));
     const pulled = now - this.pull.start;
-    const swing = pulled < 0.6 ? Math.sin(Math.min(1, pulled / 0.6) ** 0.55 * Math.PI) : 0;
-    if (pulled < 0.6) busy = true;
+    const stop = LEVER_SECONDS + this.pull.slide;
+    const swing = pulled < stop
+      ? Math.min(1, pulled / LEVER_SECONDS) ** 0.7
+      : Math.max(0, 1 - (pulled - stop) / 0.16) ** 2;
+    if (pulled < stop + 0.16) busy = true;
+    this.shifted.value = settle(this.shifted.value, this.shifted.to, 38, 0.005);
+    this.bars.position.copy(UP).multiplyScalar(-0.24 * this.shifted.value);
     this.lever.rotation.y = 0.35 + swing * 0.75;
     point.value = settle(point.value, point.to, 30, 0.3);
     this.guide.position.x = point.value / size.scale / this.machine.scale.x;
@@ -291,20 +353,26 @@ export class Stage {
       key.group.position.y = key.rest - key.depth * KEY_TRAVEL;
     }
 
-    // Typebars: fast up, a bounce off the roller, slower back
+    // Typebars: thrown at the roller, they rebound and hang near it until the key is let go
     let near = 0;
     this.swings = this.swings.filter((s) => {
-      const p = (now - s.start) / s.time;
-      const reach = p < 0.32 ? (p / 0.32) ** 2 : p < 1 ? 1 - ((p - 0.32) / 0.68) ** 1.4 : 0;
+      const since = now - s.start - s.impact;
+      const falling = now - Math.max(s.freed, s.start + s.impact);
+      let reach: number;
+      if (since < 0) reach = (1 + since / s.impact) ** 2.2;
+      else reach = 0.84 + 0.16 * Math.exp(-since * 70);
+      if (falling > 0) reach *= Math.max(0, 1 - (falling / 0.1) ** 1.5);
       this.poseBar(s.bar, reach);
       near = Math.max(near, reach);
-      return p < 1;
+      if (since < 0.09 || falling > 0) busy = true;
+      return falling < 0.1;
     });
-    if (this.swings.length) busy = true;
     this.lift = settle(this.lift, near > 0.25 ? 1 : 0, 45, 0.01);
     this.vibrator.position.copy(UP).multiplyScalar(this.lift * 0.62);
     const spun = settle(this.spools[0].rotation.y, this.spin, 14, 0.002);
-    this.spools.forEach((s) => (s.rotation.y = spun));
+    // One spool winds the ribbon the other gives up; the fuller one turns more slowly.
+    this.spools[0].rotation.y = spun;
+    this.spools[1].rotation.y = spun * 0.72;
 
     // Sheet
     const visible = Math.min(this.rise, this.strikeY + 60) / size.scale;
@@ -389,7 +457,7 @@ export class Stage {
     this.sun.shadow.mapSize.set(2048, 2048);
     this.sun.shadow.camera = new THREE.OrthographicCamera(-34, 34, 34, -34, 1, 130);
     this.sun.shadow.radius = 3;
-    this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.normalBias = 0.14;
     const casement = new THREE.Group();
     casement.position.copy(this.sun.position).multiplyScalar(0.55);
     casement.lookAt(this.sun.position);
@@ -408,37 +476,113 @@ export class Stage {
     this.lamp.shadow.camera.near = 10;
     this.lamp.shadow.camera.far = 110;
     this.lamp.shadow.radius = 4;
-    this.lamp.shadow.normalBias = 0.05;
+    this.lamp.shadow.normalBias = 0.16;
     this.scene.add(this.sun, this.sun.target, this.lamp, this.lamp.target, this.sky);
 
     this.buildTea();
   }
 
-  /** A glass of tea, going cold as it should. */
+  /**
+   * Çay in an ince belli glass. The tea is a real absorbing volume: light is tinted by how
+   * far it travels, amber where it is thin and mahogany through the middle. The glass itself
+   * is almost invisible, so only what it reflects is drawn.
+   */
   private buildTea() {
     const tea = new THREE.Group();
-    tea.position.set(17.5, -6.4, -10);
-    const waist = [[0.05, 0.12], [0.95, 0.15], [1.18, 0.7], [1.12, 1.5], [0.86, 2.4], [0.98, 3.2], [1.32, 4.1]] as const;
-    const curve = new THREE.SplineCurve(waist.map(([r, y]) => new THREE.Vector2(r, y))).getPoints(40);
-    const glass = new THREE.Mesh(
-      new THREE.LatheGeometry(curve, 48),
-      new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.04, transparent: true, opacity: 0.24, side: THREE.DoubleSide, clearcoat: 1 }),
+    tea.position.set(-15, -6.4, -10.5);
+    tea.rotation.y = -0.5;
+    tea.scale.setScalar(1.12);
+    const env = this.environment.texture;
+    const lathe = (points: readonly (readonly [number, number])[], smooth = 0) => {
+      const line = points.map(([r, y]) => new THREE.Vector2(r, y));
+      return new THREE.LatheGeometry(smooth ? new THREE.SplineCurve(line).getPoints(smooth) : line, 72);
+    };
+
+    // Outside of the glass, foot to rim: round belly, pinched waist, open lip
+    const outside = [[1.12, 0], [1.3, 0.12], [1.52, 0.7], [1.6, 1.4], [1.45, 2.2], [1.22, 3], [1.2, 3.5], [1.4, 4.3], [1.72, 5.2]] as const;
+    const wall = new THREE.SplineCurve(outside.map(([r, y]) => new THREE.Vector2(r, y)));
+    const reflection = (strength: number, side: THREE.Side) =>
+      new THREE.MeshPhysicalMaterial({
+        color: '#000000', roughness: 0.02, ior: 1.5, envMap: env, envMapIntensity: strength,
+        transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side,
+      });
+    const lift = 0.36;
+    const shell = new THREE.Mesh(new THREE.LatheGeometry(wall.getPoints(60), 72), reflection(0.95, THREE.FrontSide));
+    const back = new THREE.Mesh(shell.geometry, reflection(0.7, THREE.BackSide));
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.035, 12, 72).rotateX(Math.PI / 2).translate(0, 5.2, 0), reflection(1.8, THREE.FrontSide));
+    shell.renderOrder = 3;
+    lip.renderOrder = 4;
+    back.renderOrder = 1;
+
+    // Tea: a thick glass foot below it, a finger of empty glass above
+    const level = 4.35;
+    const inner = wall.getPoints(80).filter((p) => p.y > 0.55 && p.y < level).map((p) => new THREE.Vector2(p.x - 0.1, p.y));
+    const bottom = inner[0];
+    const surface = inner[inner.length - 1];
+    const liquid = new THREE.Mesh(
+      new THREE.LatheGeometry([new THREE.Vector2(0, bottom.y - 0.1), new THREE.Vector2(bottom.x * 0.8, bottom.y - 0.06), ...inner, new THREE.Vector2(surface.x - 0.06, level - 0.05), new THREE.Vector2(0, level - 0.05)], 72),
+      new THREE.MeshPhysicalMaterial({
+        color: '#ffffff', roughness: 0.03, ior: 1.33, envMap: env, envMapIntensity: 0.12,
+        transmission: 1, thickness: 1.7, attenuationColor: '#d4781c', attenuationDistance: 1.1,
+        emissive: '#7a3204', emissiveIntensity: 0.32,
+      }),
     );
-    glass.position.y = 0.3;
-    const fill = curve.filter((p) => p.y < 3.4).map((p) => new THREE.Vector2(p.x * 0.94, p.y));
-    fill.push(new THREE.Vector2(0, fill[fill.length - 1].y));
-    const liquid = this.solid(
-      new THREE.LatheGeometry(fill, 48),
-      new THREE.MeshPhysicalMaterial({ color: '#8f2408', roughness: 0.12, clearcoat: 1, emissive: '#5a1203', emissiveIntensity: 0.35 }),
-      tea,
+    liquid.castShadow = true;
+    const foot = new THREE.Mesh(
+      lathe([[0, 0], [1.1, 0], [1.28, 0.12], [1.42, 0.5], [0, 0.5]]),
+      new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.05, ior: 1.5, transmission: 1, thickness: 0.5, attenuationColor: '#e2a067', attenuationDistance: 1.4, envMap: env, envMapIntensity: 1 }),
     );
-    liquid.position.y = 0.3;
-    const dish = [[0, 0.1], [1.4, 0.1], [2.1, 0.3], [2.7, 0.55], [2.75, 0.5], [2.1, 0.16], [1.4, 0]].map(([r, y]) => new THREE.Vector2(r, y));
-    this.solid(new THREE.LatheGeometry(dish, 56), new THREE.MeshPhysicalMaterial({ color: '#efeae0', roughness: 0.25, clearcoat: 0.8, side: THREE.DoubleSide }), tea);
-    const spoon = this.solid(new THREE.CapsuleGeometry(0.09, 3.6, 4, 10), this.chrome, tea);
-    spoon.rotation.set(Math.PI / 2, 0, 0.7);
-    spoon.position.set(-1.1, 0.62, 1.5);
-    tea.add(glass);
+    this.teaGlow = new THREE.MeshBasicMaterial({
+      map: canvasTexture(128, 128, (g) => {
+        const fade = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+        fade.addColorStop(0, 'rgba(214,112,32,.85)');
+        fade.addColorStop(0.55, 'rgba(196,88,18,.3)');
+        fade.addColorStop(1, 'rgba(180,80,10,0)');
+        g.fillStyle = fade;
+        g.fillRect(0, 0, 128, 128);
+      }),
+      transparent: true, depthWrite: false,
+    });
+    // Light that has been through the tea, pooled on the china
+    const pool = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2.8).rotateX(-Math.PI / 2), this.teaGlow);
+    pool.position.set(0.5, 0.365, 0.35);
+    const glass = new THREE.Group();
+    glass.position.y = lift;
+    glass.add(back, liquid, foot, shell, lip);
+
+    // Saucer: white china with the usual thin red and gold lines
+    const china = canvasTexture(8, 512, (g, w, h) => {
+      g.fillStyle = '#f4f1ea';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#a3261c';
+      g.fillRect(0, h * 0.13, w, h * 0.035);
+      g.fillStyle = '#b98d3c';
+      g.fillRect(0, h * 0.185, w, h * 0.012);
+    });
+    const dish = lathe([[0, 0.34], [1.5, 0.34], [1.62, 0.42], [1.8, 0.42], [2.6, 0.56], [3.25, 0.86], [3.34, 0.88], [3.36, 0.82], [2.7, 0.44], [1.9, 0.2], [1.8, 0], [0, 0]]);
+    // Paint by distance from the middle rather than along the outline.
+    const at = dish.attributes.position;
+    const uv = dish.attributes.uv;
+    for (let i = 0; i < at.count; i++) uv.setXY(i, 0.5, 0.02 + (Math.hypot(at.getX(i), at.getZ(i)) / 3.4) * 0.96);
+    this.solid(dish, new THREE.MeshPhysicalMaterial({ map: china, roughness: 0.22, clearcoat: 0.6, clearcoatRoughness: 0.1, side: THREE.DoubleSide, shadowSide: THREE.BackSide }), tea);
+
+    const sugar = new THREE.MeshStandardMaterial({ color: '#f7f5ef', roughness: 0.95 });
+    for (const [x, z, turn] of [[-2.1, 0.9, 0.5], [-1.95, -0.35, -0.25]]) {
+      const cube = this.solid(new RoundedBoxGeometry(0.8, 0.52, 0.62, 3, 0.05), sugar, tea);
+      cube.position.set(x, 0.79, z);
+      cube.rotation.set(0, turn, 0.16);
+    }
+
+    const spoon = new THREE.Group();
+    const stem = this.solid(new THREE.CapsuleGeometry(0.075, 3.4, 6, 12).rotateZ(Math.PI / 2), this.chrome, spoon);
+    stem.scale.z = 1.5;
+    const bowl = this.solid(new THREE.SphereGeometry(0.5, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), this.chrome.clone(), spoon);
+    (bowl.material as THREE.Material).side = THREE.DoubleSide;
+    bowl.scale.set(1.35, 0.4, 0.85);
+    bowl.position.set(-2.25, 0.04, 0);
+    spoon.position.set(1.0, 0.92, 2.2);
+    spoon.rotation.set(0, 0.22, 0.03);
+    tea.add(pool, glass, spoon);
     this.scene.add(tea);
   }
 
@@ -692,6 +836,20 @@ export class Stage {
       });
     });
 
+    ([['shiftL', -9.1], ['shiftR', 9.45]] as const).forEach(([name, x]) => {
+      const group = new THREE.Group();
+      const rest = -2.3 - 3 * 0.42;
+      group.position.set(x, rest, 5.35 + 3 * 1.22);
+      group.rotation.x = 0.3;
+      this.solid(cap, this.keyPaint, group);
+      this.solid(metal, this.chrome, group);
+      const face = new THREE.PlaneGeometry(1.02, 1.02).rotateX(-Math.PI / 2).translate(0, 0.085, 0);
+      const uv = face.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, (7 + uv.getX(i)) / 8, 1 - (6 - uv.getY(i)) / 8);
+      group.add(new THREE.Mesh(face, ink));
+      this.addKey(name, group, rest, 0);
+    });
+
     const bar = new THREE.Group();
     const rest = -4.1;
     bar.position.set(0, rest, 10.2);
@@ -724,6 +882,17 @@ export class Stage {
     KEY_ROWS.flat().forEach((char, i) => {
       g.fillText(char.toLocaleUpperCase('tr'), ((i % 8) + 0.5) * cell, (Math.floor(i / 8) + 0.53) * cell);
     });
+    // The last cell: an arrow for the two shift keys
+    g.save();
+    g.translate(7.5 * cell, 5.5 * cell);
+    g.beginPath();
+    for (const [x, y] of [[0, -30], [28, 0], [12, 0], [12, 26], [-12, 26], [-12, 0], [-28, 0]]) g.lineTo(x, y);
+    g.closePath();
+    g.lineWidth = 6;
+    g.lineJoin = 'round';
+    g.strokeStyle = g.fillStyle;
+    g.stroke();
+    g.restore();
     this.legendMap.needsUpdate = true;
 
     const b = this.badge.getContext('2d')!;

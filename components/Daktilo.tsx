@@ -4,13 +4,14 @@ import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { EditorState, type Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { ink, strikePrevious, struckRanges } from '@/lib/ink';
+import { ink, strikePrevious, struckAt, struckRanges } from '@/lib/ink';
 import { loadSettings, storeSettings, type Settings } from '@/lib/settings';
 import { blankSheet, fileName, lastSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
 import { keyFor } from '@/lib/keys';
 import { DaktiloSound, returnSeconds } from '@/lib/sound';
 import { Stage } from '@/lib/stage';
 import { Adjust, Drawer } from './Controls';
+import { LetterPanel } from './LetterPanel';
 
 /** The bell rings this many characters before the margin. */
 const BELL_BEFORE = 7;
@@ -39,6 +40,10 @@ export default function Daktilo() {
   const stage = useRef<Stage | null>(null);
   const lastDown = useRef<{ code: string; at: number } | null>(null);
   const holding = useRef(new Map<string, string>());
+  /** While x-ing out, the machine works on an earlier letter than the caret. */
+  const aim = useRef<number | null>(null);
+  const homing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const stickyShift = useRef(false);
   const view = useRef<EditorView | null>(null);
   const feed = useRef(0);
   const held = useRef(false);
@@ -68,6 +73,11 @@ export default function Daktilo() {
     const editor = view.current;
     if (!editor) return;
     editor.focus();
+    if (stickyShift.current) {
+      char = char.toLocaleUpperCase('tr');
+      stickyShift.current = false;
+      stage.current?.setShift(false);
+    }
     editor.dispatch(editor.state.replaceSelection(char), { userEvent: 'input.type' });
   }, []);
 
@@ -78,7 +88,7 @@ export default function Daktilo() {
     editor.requestMeasure({
       key: 'carriage',
       read: () => {
-        const head = editor.state.selection.main.head;
+        const head = aim.current ?? editor.state.selection.main.head;
         const caret = editor.coordsAtPos(head, 1);
         const content = editor.contentDOM.getBoundingClientRect();
         const style = getComputedStyle(editor.contentDOM);
@@ -86,7 +96,8 @@ export default function Daktilo() {
         const scroller = editor.scrollDOM.getBoundingClientRect();
         const middle = (caret.top + caret.bottom) / 2;
         return {
-          x: caret.left - content.left - content.width / 2,
+          // The type lands in the middle of its space, not on the edge of it.
+          x: caret.left + editor.defaultCharacterWidth / 2 - content.left - content.width / 2,
           column: Math.round((caret.left - content.left - parseFloat(style.paddingLeft)) / editor.defaultCharacterWidth),
           rise: middle + editor.defaultLineHeight / 2 - (scroller.bottom - parseFloat(style.paddingBottom)),
           fits: content.width <= window.innerWidth,
@@ -107,17 +118,17 @@ export default function Daktilo() {
         const px = still ? 0 : -m.x;
         if (typed === 'return' || wrapped) {
           sound.carriageReturn(travel, typed === 'return');
-          if (typed === 'return') stage.current?.pullLever();
+          stage.current?.pullLever(returnSeconds(travel));
           moveCarriage(px, 'return', returnSeconds(travel));
         } else {
           const far = Math.abs(m.column - before.column) > 2;
-          moveCarriage(px, far ? 'slide' : 'step', far ? 0.28 : 0.06);
+          if (typed === 'char' && !far && stage.current) stage.current.advance(px);
+          else moveCarriage(px, far ? 'slide' : 'step', far ? 0.28 : 0.05);
           const bellAt = LINE_WIDTH - BELL_BEFORE;
           if (typed === 'char' && before.column < bellAt && m.column >= bellAt) sound.bell();
         }
         place.current = { x: m.x, column: m.column };
         stage.current?.setPoint(still ? m.x : 0);
-        stage.current?.feedLine(m.rise / editor.defaultLineHeight);
         feedPaper(editor, m.rise);
       },
     });
@@ -141,7 +152,7 @@ export default function Daktilo() {
     }
     const start = performance.now();
     const step = (now: number) => {
-      const t = Math.min(1, Math.max(0, (now - start) / 170));
+      const t = Math.min(1, Math.max(0, (now - start) / 100));
       scroller.scrollTop = from + rise * (1 - (1 - t) ** 3);
       if (t < 1) feed.current = requestAnimationFrame(step);
     };
@@ -154,9 +165,12 @@ export default function Daktilo() {
     const down = lastDown.current;
     const held = down !== null && performance.now() - down.at < 120;
     if (held) holding.current.set(down.code, key);
-    const velocity = sound.strike(char);
-    stage.current?.strike(char, velocity, held);
-    if (!held) setTimeout(() => sound.release(key), 60 + Math.random() * 50);
+    stage.current?.strike(char, sound.strike(char));
+    if (held) return;
+    setTimeout(() => {
+      stage.current?.release(key);
+      sound.release(key);
+    }, 65 + Math.random() * 45);
   }
 
   const letGo = useCallback(
@@ -174,7 +188,14 @@ export default function Daktilo() {
     let typed: '' | 'char' | 'return' = '';
     for (const tr of transactions) {
       if (tr.isUserEvent('strike')) {
-        press('x');
+        aim.current = struckAt(tr);
+        clearTimeout(homing.current);
+        // Step back to the letter, x it out, then return to where you were.
+        setTimeout(() => press('x'), 60);
+        homing.current = setTimeout(() => {
+          aim.current = null;
+          align('');
+        }, 420);
       } else if (tr.isUserEvent('delete')) sound.back();
       else if (tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop')) sound.paper();
       else if (tr.isUserEvent('input') && tr.docChanged) {
@@ -182,6 +203,8 @@ export default function Daktilo() {
         tr.changes.iterChanges((_a, _b, _c, _d, text) => {
           inserted += text.toString();
         });
+        aim.current = null;
+        clearTimeout(homing.current);
         if (inserted.includes('\n')) typed = 'return';
         else if (inserted) {
           typed = 'char';
@@ -198,6 +221,18 @@ export default function Daktilo() {
     clearTimeout(saving.current);
     saving.current = setTimeout(save, 500);
     if (room.current) room.current.dataset.writing = '';
+  });
+  const atMargin = useEffectEvent((text: string) => {
+    const editor = view.current;
+    if (settings.margin !== 'locks' || text.includes('\n') || !editor?.state.selection.main.empty) return false;
+    const { main } = editor.state.selection;
+    const column = main.head - editor.moveToLineBoundary(main, false).head;
+    const style = getComputedStyle(editor.contentDOM);
+    const room = editor.contentDOM.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    // Leave the last space free, or the line would wrap before the lock could hold it.
+    if (column < Math.floor(room / editor.defaultCharacterWidth) - 1) return false;
+    sound.locked();
+    return true;
   });
   const backspace = useEffectEvent((editor: EditorView) =>
     settings.mistakes === 'strike' ? strikePrevious(editor) : false,
@@ -235,6 +270,12 @@ export default function Daktilo() {
     try {
       built = new Stage(canvas.current!, {
         onKey: (char) => {
+          if (char === 'shiftL' || char === 'shiftR') {
+            stickyShift.current = !stickyShift.current;
+            sound.shift(stickyShift.current);
+            stage.current?.setShift(stickyShift.current, char);
+            return;
+          }
           lastDown.current = { code: 'pointer', at: performance.now() };
           typeKey(char);
         },
@@ -252,16 +293,36 @@ export default function Daktilo() {
       stage.current = null;
       built.dispose();
     };
-  }, [letGo, typeKey]);
+  }, [letGo, sound, typeKey]);
 
   useEffect(() => {
+    let shifted = false;
+    const shift = (e: KeyboardEvent) => {
+      if (!view.current?.hasFocus) return;
+      const on = e.shiftKey || e.getModifierState('CapsLock');
+      if (on === shifted) return;
+      shifted = on;
+      sound.shift(on);
+      stage.current?.setShift(on, e.code === 'ShiftRight' ? 'shiftR' : 'shiftL');
+    };
     const down = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey) return;
+      shift(e);
+      if (e.repeat) return;
       letGo(e.code);
       lastDown.current = { code: e.code, at: performance.now() };
     };
-    const up = (e: KeyboardEvent) => letGo(e.code);
-    const allUp = () => [...holding.current.keys()].forEach(letGo);
+    const up = (e: KeyboardEvent) => {
+      shift(e);
+      // An x is struck a moment after Backspace; by then a quick tap is already over.
+      if (lastDown.current?.code === e.code) lastDown.current = null;
+      letGo(e.code);
+    };
+    const allUp = () => {
+      shifted = false;
+      stage.current?.setShift(false);
+      [...holding.current.keys()].forEach(letGo);
+    };
     window.addEventListener('keydown', down, true);
     window.addEventListener('keyup', up, true);
     window.addEventListener('blur', allUp);
@@ -270,7 +331,7 @@ export default function Daktilo() {
       window.removeEventListener('keyup', up, true);
       window.removeEventListener('blur', allUp);
     };
-  }, [letGo]);
+  }, [letGo, sound]);
 
   // Wind the sheet into the machine.
   useEffect(() => {
@@ -283,6 +344,16 @@ export default function Daktilo() {
           history(),
           keymap.of([{ key: 'Backspace', run: (v) => backspace(v) }, ...defaultKeymap, ...historyKeymap]),
           EditorView.lineWrapping,
+          EditorView.domEventHandlers({
+            // One press, one letter: a typebar has to fall back before it can strike again.
+            keydown: (e) => {
+              const prints = e.key.length === 1 && !e.ctrlKey && !e.metaKey;
+              if (!e.repeat || !(prints || e.key === 'Enter')) return false;
+              e.preventDefault();
+              return true;
+            },
+          }),
+          EditorView.inputHandler.of((_view, _from, _to, text) => atMargin(text)),
           placeholder('Begin anywhere.'),
           EditorView.contentAttributes.of({ 'aria-label': 'Your page', spellcheck: 'false' }),
           ink(sheet.struck, sheet.text.length),
@@ -447,6 +518,7 @@ export default function Daktilo() {
         <button popoverTarget="drawer">Drawer</button>
         <button onClick={newSheet}>New sheet</button>
         <span className="gap" />
+        <button popoverTarget="letter">Send</button>
         <button onClick={copy}>Copy</button>
         <button onClick={saveFile}>Save file</button>
         <button onClick={() => window.print()}>Print</button>
@@ -475,6 +547,7 @@ export default function Daktilo() {
         onTry={() => setTimeout(() => [0, 130, 290].forEach((ms, i) => setTimeout(() => press('dak'[i]), ms)))}
         onClosed={refocus}
       />
+      <LetterPanel machine={settings.machine} page={snapshot} onSent={() => sound.bell()} onClosed={refocus} />
       <pre className="printout" ref={printout} />
     </main>
   );

@@ -5,6 +5,7 @@ export interface Settings {
   volume: number;
   mistakes: 'lift' | 'strike';
   carriage: 'moves' | 'still';
+  margin: 'returns' | 'locks';
   keys: boolean;
   light: 'clock' | 'day' | 'lamp';
   rain: boolean;
@@ -19,6 +20,7 @@ export function loadSettings(): Settings {
     volume: 0.5,
     mistakes: 'lift',
     carriage: calm ? 'still' : 'moves',
+    margin: 'returns',
     keys: true,
     light: 'clock',
     rain: false,

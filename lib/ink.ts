@@ -1,5 +1,5 @@
 import { invertedEffects } from '@codemirror/commands';
-import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from '@codemirror/state';
+import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 
 type Range = { from: number; to: number };
@@ -35,6 +35,18 @@ const undoStrikes = invertedEffects.of((tr) =>
     e.is(strikeOut) ? [unstrike.of(e.value)] : e.is(unstrike) ? [strikeOut.of(e.value)] : [],
   ),
 );
+
+/** Where the last x of a transaction landed, if it struck anything out. */
+export function struckAt(tr: Transaction): number | null {
+  const hit = tr.effects.findLast((e) => e.is(strikeOut));
+  return hit ? hit.value.from : null;
+}
+
+/** The letter just typed: it stays invisible until its typebar reaches the paper. */
+const freshField = StateField.define<number>({
+  create: () => -1,
+  update: (_, tr) => (tr.isUserEvent('input.type') && tr.docChanged ? tr.newSelection.main.head - 1 : -1),
+});
 
 export function struckRanges(state: EditorState): [number, number][] {
   const ranges: [number, number][] = [];
@@ -88,10 +100,13 @@ function isStruck(state: EditorState, pos: number) {
 const INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i}` }));
 const STRUCK_INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i} struck` }));
 
+const FRESH_INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i} fresh` }));
+
 /** No two letters take the ribbon the same way, but a letter never changes once typed. */
 function inkFor(view: EditorView): DecorationSet {
   const builder = new RangeSetBuilder<Decoration>();
   const { doc } = view.state;
+  const fresh = view.state.field(freshField);
   for (const { from, to } of view.visibleRanges) {
     const struck = new Set<number>();
     view.state.field(struckField).between(from, to, (a, b) => {
@@ -107,7 +122,8 @@ function inkFor(view: EditorView): DecorationSet {
         if (isOut || char.trim()) {
           const column = at - line.from;
           const grain = ((column * 7919) ^ ((char.codePointAt(0) ?? 0) * 31) ^ (line.number * 131)) % 7;
-          builder.add(at, at + char.length, (isOut ? STRUCK_INK : INK)[Math.abs(grain)]);
+          const mark = at + char.length - 1 === fresh ? FRESH_INK : isOut ? STRUCK_INK : INK;
+          builder.add(at, at + char.length, mark[Math.abs(grain)]);
         }
         at += char.length;
       }
@@ -139,5 +155,5 @@ export function ink(struck: [number, number][], length: number): Extension {
     .flatMap(([from, to]) =>
       Array.from({ length: to - from }, (_, i) => struckMark.range(from + i, from + i + 1)),
     );
-  return [struckField.init(() => Decoration.set(marks, true)), undoStrikes, inkPlugin];
+  return [freshField, struckField.init(() => Decoration.set(marks, true)), undoStrikes, inkPlugin];
 }

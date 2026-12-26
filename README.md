@@ -15,6 +15,25 @@ npm run dev
 npm test
 ```
 
+## How it follows the real machine
+
+- The type lands first; the carriage slips a little with it and moves the rest of the space when the key comes up.
+- The space bar trips the same escapement, with no typebar and no ribbon.
+- A held key prints once. Shift moves the type basket.
+- Enter pulls the lever: the roller turns one line, then the carriage is dragged back to its stop.
+- The bell rings before the margin. By default the machine then returns for you; "At the end of a line" in Adjust makes it lock instead.
+
+## Sending letters
+
+"Send" turns the page into an HTML email on one of three papers. Without any setup you can copy it and paste it into your mail app.
+
+To send directly, copy `.env.example` to `.env.local` and add a [Resend](https://resend.com) key. Until you verify a domain there,
+Resend only delivers to your own address.
+
+A deployed site keeps sending switched off until you set `LETTER_PASSCODE`, or `LETTER_PUBLIC=true` to let anyone send.
+The built-in limit of 8 letters an hour per visitor lives in memory, so it resets with the server and is not shared between
+serverless instances. Put a real rate limit in front before making it public: mail sent here carries your domain's reputation.
+
 ## Sound credit
 
 `public/sounds/erika-5.flac` is cut from [WWS Typewriter](https://commons.wikimedia.org/wiki/File:WWS_Typewriter.ogg),

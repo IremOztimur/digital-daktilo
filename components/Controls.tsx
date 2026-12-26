@@ -81,7 +81,7 @@ interface AdjustProps {
 }
 
 export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
-  function choice<K extends 'mistakes' | 'carriage' | 'light'>(
+  function choice<K extends 'mistakes' | 'carriage' | 'margin' | 'light'>(
     name: K,
     legend: string,
     options: [Settings[K], string][],
@@ -159,6 +159,10 @@ export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
       {choice('carriage', 'Carriage', [
         ['moves', 'Moves as you type'],
         ['still', 'Stays still'],
+      ])}
+      {choice('margin', 'At the end of a line', [
+        ['returns', 'Returns for you'],
+        ['locks', 'Rings, then locks until you press Enter'],
       ])}
       {choice('light', 'Light', [
         ['clock', 'By the clock'],

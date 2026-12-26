@@ -186,7 +186,9 @@ export class DaktiloSound {
     this.lastStrike = now;
     const key = keyFor(char);
     this.held.set(key, s);
-    this.play(key === ' ' ? 'space' : 'down', { ...s, gain: s.gain * (key === ' ' ? 0.55 : 1) });
+    // The clack is the type meeting the paper, a moment after the finger.
+    if (key === ' ') this.play('space', { ...s, gain: s.gain * 0.55 });
+    else this.play('down', { ...s, delay: impactSeconds(s.velocity) });
     return s.velocity;
   }
 
@@ -228,8 +230,9 @@ export class DaktiloSound {
     let at = 0;
     for (let i = 0; i < (byHand ? 2 : 1); i++) {
       this.play('spaceUp', { gain: 0.34 * weight * wobble(), rate: rate * 1.25 * wobble(), cutoff: 7000 * bright, pan: -0.25, delay: at });
-      at += 0.045 + Math.random() * 0.02;
+      at += 0.04 + Math.random() * 0.015;
     }
+    at = LEVER_SECONDS;
     const slide = returnSeconds(travel);
     if (travel > 0.06) {
       this.play('slide', {
@@ -241,6 +244,18 @@ export class DaktiloSound {
       });
     }
     this.play('stop', { gain: (0.45 + travel * 0.45) * weight * wobble(), rate: rate * wobble(), cutoff: 5000 * bright, pan: 0.15, delay: at + slide - 0.02 });
+  }
+
+  /** Shift: the basket dropping onto its stop, or coming back. */
+  shift(down: boolean) {
+    const { rate, bright } = VOICES[this.machine];
+    this.play('stop', { gain: down ? 0.2 : 0.12, rate: rate * (1.15 + Math.random() * 0.08), cutoff: 2600 * bright, pan: -0.2 });
+  }
+
+  /** A key pressed against the margin lock: it gives a little and goes nowhere. */
+  locked() {
+    const { rate, bright } = VOICES[this.machine];
+    this.play('stop', { gain: 0.26, rate: rate * (1.3 + Math.random() * 0.08), cutoff: 1800 * bright });
   }
 
   /** A sheet wound in: the roller turning, slowly. */
@@ -328,6 +343,14 @@ export class DaktiloSound {
     source.start();
   }
 }
+
+/** From finger to paper: a hard blow throws the typebar faster. */
+export function impactSeconds(velocity: number) {
+  return 0.046 - velocity * 0.02;
+}
+
+/** The lever turns the roller by a line before it starts to move the carriage. */
+export const LEVER_SECONDS = 0.09;
 
 /** Shared with the 3D carriage, so what you see stops when you hear it stop. */
 export function returnSeconds(travel: number) {
