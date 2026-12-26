@@ -73,6 +73,8 @@ interface Callbacks {
   onKey(char: string): void;
   onKeyUp(char: string): void;
   onLever(): void;
+  /** The roller was turned by hand: lines forward, or back when negative. */
+  onKnob(lines: number): void;
   /** Carriage offset in CSS pixels, called in the same frame it is drawn. */
   onCarriage(px: number): void;
   /** How far the machine is from its usual place, in CSS pixels, in the same frame it is drawn. */
@@ -85,7 +87,7 @@ interface Callbacks {
 }
 
 interface Drag {
-  what: 'machine' | 'tea';
+  what: 'machine' | 'tea' | 'knob';
   x: number;
   y: number;
   from: { x: number; y: number };
@@ -151,6 +153,8 @@ export class Stage {
   private running = false;
   private now = 0;
   private look: { machine: MachineId; lamp: boolean } = { machine: 'pistachio', lamp: false };
+  /** Lines the roller has been turned in the current drag. */
+  private turned = 0;
   private size = { width: 1, height: 1, scale: 1, strikeY: 0 };
   private strikeY = 0;
   private shift = { value: 0, from: 0, to: 0, start: 0, time: 0, move: 'step' as Move };
@@ -257,7 +261,7 @@ export class Stage {
     }
     // On a phone the sheet may run off the sides, but the keyboard has to fit.
     this.machine.scale.setScalar(Math.min(0.92, width / (24.5 * this.size.scale)));
-    if (this.drag) return this.wake();
+    if (this.drag && this.drag.what !== 'knob') return this.wake();
     const place = this.placeAt(this.place.share);
     if (first) Object.assign(this.place, place);
     if (!this.teaMoved || !this.teaInView()) this.settleTea();
@@ -416,7 +420,7 @@ export class Stage {
     const offset = { x: Math.round(place.x), y: Math.round(place.y) };
     this.room.position.copy(this.roomAt(offset));
     this.on.onPlace(offset.x, offset.y);
-    if (this.drag) this.keepApart(this.drag.what === 'machine' ? this.room.position : this.roomAt(goal));
+    if (this.drag && this.drag.what !== 'knob') this.keepApart(this.drag.what === 'machine' ? this.room.position : this.roomAt(goal));
     const { tea } = this;
     tea.position.x = settle(tea.position.x, this.teaTo.x, 18, 0.01);
     tea.position.z = settle(tea.position.z, this.teaTo.y, 18, 0.01);
@@ -1026,6 +1030,8 @@ export class Stage {
       }
       const knob = this.solid(along(BufferGeometryUtils.mergeGeometries(ribs)), this.dark, this.roller);
       knob.position.x = side * 13.1;
+      knob.name = 'knob';
+      this.hot.push(knob);
       ribs.forEach((r) => r.dispose());
     }
 
@@ -1049,7 +1055,7 @@ export class Stage {
     tip.scale.set(1, 0.7, 1.8);
     tip.position.set(-1.7, 0.85, 4);
     // An unseen, larger handle, so it can be caught without aiming.
-    const grip = new THREE.Mesh(new THREE.SphereGeometry(1.1, 12, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    const grip = new THREE.Mesh(new THREE.SphereGeometry(0.62, 12, 8), new THREE.MeshBasicMaterial({ visible: false }));
     grip.position.copy(tip.position);
     this.lever.add(grip);
     this.lever.position.set(-12.1, 0.85, -1.2);
@@ -1336,7 +1342,11 @@ export class Stage {
       e.preventDefault();
       if (e.button !== 0 || this.drag) return;
       const hit = this.pick(e);
-      if (hit === 'machine' || hit === 'tea') {
+      if (hit === 'knob') {
+        this.turned = 0;
+        this.drag = { what: hit, x: e.clientX, y: e.clientY, from: { x: 0, y: 0 }, moved: false };
+        this.canvas.setPointerCapture(e.pointerId);
+      } else if (hit === 'machine' || hit === 'tea') {
         if (hit === 'tea' && this.sip) return;
         const { place } = this;
         const goal = this.placeAt(place.share);
@@ -1356,12 +1366,19 @@ export class Stage {
       const { drag, size } = this;
       if (!drag) {
         const hit = this.pick(e);
-        this.canvas.style.cursor = hit === null ? '' : hit === 'machine' ? 'grab' : 'pointer';
+        this.canvas.style.cursor = hit === null ? '' : hit === 'machine' ? 'grab' : hit === 'knob' ? 'ns-resize' : 'pointer';
         return;
       }
       const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
       if (!drag.moved && Math.hypot(dx, dy) < 6) return;
       drag.moved = true;
+      if (drag.what === 'knob') {
+        // The paper goes the way the hand goes: pulled down, it brings back earlier lines.
+        const lines = -Math.round(dy / (size.scale * 0.8));
+        if (lines !== this.turned) this.on.onKnob(lines - this.turned);
+        this.turned = lines;
+        return;
+      }
       this.canvas.style.cursor = 'grabbing';
       if (drag.what === 'machine') {
         const goal = this.placeAt({ x: (drag.from.x + dx) / size.width, y: (drag.from.y + dy) / size.height });
@@ -1378,6 +1395,10 @@ export class Stage {
       const { drag } = this;
       this.drag = null;
       if (!drag) return;
+      if (drag.what === 'knob') {
+        if (!drag.moved && e.type === 'pointerup') this.on.onKnob(-1);
+        return;
+      }
       this.canvas.style.cursor = drag.what === 'machine' ? 'grab' : 'pointer';
       if (drag.moved) {
         this.keepApart(this.roomAt(this.placeAt(this.place.share)));

@@ -273,6 +273,12 @@ export class DaktiloSound {
     this.play('stop', { gain: 0.26, rate: rate * (1.3 + Math.random() * 0.08), cutoff: 1800 * bright });
   }
 
+  /** The roller turned by hand, one click of its ratchet. */
+  roll() {
+    const { rate, bright } = VOICES[this.machine];
+    this.play('spaceUp', { gain: 0.24 + Math.random() * 0.08, rate: rate * (1.2 + Math.random() * 0.12), cutoff: 5000 * bright, pan: -0.2 });
+  }
+
   /** A sheet wound in: the roller turning, slowly. */
   paper() {
     const { rate, bright } = VOICES[this.machine];

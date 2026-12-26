@@ -1,6 +1,6 @@
 'use client';
 
-import { standardKeymap } from '@codemirror/commands';
+import { cursorLineDown, cursorLineUp, standardKeymap } from '@codemirror/commands';
 import { EditorState, Prec, type Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
@@ -61,6 +61,8 @@ export default function Daktilo() {
   const view = useRef<EditorView | null>(null);
   const feed = useRef(0);
   const held = useRef(false);
+  /** The paper was rolled away from the caret to read something. It stays there until the next key. */
+  const rolled = useRef(false);
   const place = useRef({ x: 0, column: 0 });
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
@@ -98,7 +100,7 @@ export default function Daktilo() {
   }, []);
 
   /** Bring the caret back to the strike point: carriage sideways, paper up or down. */
-  const align = useEffectEvent((typed: '' | 'char' | 'return', retry = true) => {
+  const align = useEffectEvent((typed: '' | 'char' | 'return' | 'move', retry = true) => {
     const editor = view.current;
     if (!editor || held.current || !editor.state.selection.main.empty) return;
     editor.requestMeasure({
@@ -121,7 +123,7 @@ export default function Daktilo() {
       },
       write: (m) => {
         if (!m) {
-          if (!retry) return;
+          if (!retry || rolled.current) return;
           const block = editor.lineBlockAt(editor.state.selection.main.head);
           editor.scrollDOM.scrollTop = block.bottom;
           requestAnimationFrame(() => align(typed, false));
@@ -145,6 +147,8 @@ export default function Daktilo() {
         }
         place.current = { x: m.x, column: m.column };
         stage.current?.setPoint(still ? m.x : 0);
+        if (rolled.current) return;
+        if (typed === 'move' && Math.abs(m.rise) > 5) sound.roll();
         feedPaper(editor, m.rise);
       },
     });
@@ -306,6 +310,12 @@ export default function Daktilo() {
         },
         onKeyUp: () => letGo('pointer'),
         onLever: () => typeKey('\n'),
+        onKnob: (lines) => {
+          const editor = view.current;
+          if (!editor) return;
+          editor.focus();
+          for (let i = 0; i < Math.abs(lines); i++) (lines < 0 ? cursorLineUp : cursorLineDown)(editor);
+        },
         onCarriage: (px) => carriage.current?.style.setProperty('--shift', `${px}px`),
         onPlace: (x, y) => {
           const { style } = room.current!;
@@ -427,7 +437,12 @@ export default function Daktilo() {
             const typed = hear(update.transactions);
             const struck = update.transactions.some((tr) => tr.effects.length > 0);
             if (update.docChanged || struck) changed();
-            if (update.docChanged || update.selectionSet || update.geometryChanged) align(typed);
+            // Lines that come into view while reading back change the page's measurements too.
+            // That is no reason to pull the paper out of the reader's hands.
+            if (update.docChanged || update.selectionSet || typed) {
+              rolled.current = false;
+              align(typed || 'move');
+            } else if (update.geometryChanged) align('');
           }),
         ],
       }),
@@ -444,8 +459,29 @@ export default function Daktilo() {
     const sized = new ResizeObserver(followSheet);
     sized.observe(editor.contentDOM);
     sized.observe(editor.scrollDOM);
-    editor.scrollDOM.addEventListener('wheel', stopFeed, { passive: true });
-    editor.scrollDOM.addEventListener('touchmove', stopFeed, { passive: true });
+    // Rolling the paper by hand, over the sheet or over the machine. It comes to rest on a whole line.
+    let resting: ReturnType<typeof setTimeout> | undefined;
+    const roll = () => {
+      stopFeed();
+      rolled.current = true;
+      clearTimeout(resting);
+      resting = setTimeout(() => {
+        if (!rolled.current) return;
+        const { scrollHeight, clientHeight, scrollTop } = editor.scrollDOM;
+        const over = (scrollHeight - clientHeight - scrollTop) % editor.defaultLineHeight;
+        feedPaper(editor, over > editor.defaultLineHeight / 2 ? over - editor.defaultLineHeight : over);
+      }, 160);
+    };
+    const rollOver = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      roll();
+      editor.scrollDOM.scrollTop += e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? editor.defaultLineHeight : 1);
+    };
+    const machine = canvas.current!;
+    rolled.current = false;
+    editor.scrollDOM.addEventListener('wheel', roll, { passive: true });
+    editor.scrollDOM.addEventListener('touchmove', roll, { passive: true });
+    machine.addEventListener('wheel', rollOver, { passive: true });
     // Slugs change width once the real font arrives.
     let gone = false;
     void document.fonts.ready.then(() => {
@@ -455,6 +491,8 @@ export default function Daktilo() {
     });
     return () => {
       gone = true;
+      clearTimeout(resting);
+      machine.removeEventListener('wheel', rollOver);
       flush();
       stopFeed();
       sized.disconnect();

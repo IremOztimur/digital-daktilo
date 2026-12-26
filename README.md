@@ -8,6 +8,7 @@ A quiet typewriter for the browser. The strike point stays where it is and the p
 - A bell before the margin, and optional rain at the window.
 - Nothing can be erased. Backspace moves the carriage back one space; typing there prints on top of what was written.
 - Drag the machine or the tea anywhere on the desk. Click the tea for a sip, and an empty glass to refill it.
+- Scroll to read back; the next key returns the paper to where you were. To write on an earlier line, turn the knob beside the roller, use the arrow keys or click the line.
 - Nothing can be copied or pasted. Every word on the page is typed there.
 - Three colour sets for the machine and four papers, under Adjust. Each paper comes with a short tip on when to use it. A sheet keeps its paper.
 - Pages save as you type, in this browser only. Print them, send them or save them as Markdown.

@@ -173,7 +173,7 @@ export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustPr
         />
       </label>
       <div className="desk">
-        <p>Drag the machine or the tea to move it. Click the tea to take a sip.</p>
+        <p>Drag the machine or the tea to move it. Click the tea to take a sip. To go back up the page, turn the knob beside the roller or use the arrow keys.</p>
         <button onClick={onTidy}>Put everything back</button>
       </div>
       <label className="volume">
