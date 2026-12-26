@@ -77,11 +77,12 @@ interface AdjustProps {
   settings: Settings;
   onChange(patch: Partial<Settings>): void;
   onTry(): void;
+  onTidy(): void;
   onClosed(): void;
 }
 
-export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
-  function choice<K extends 'mistakes' | 'carriage' | 'margin' | 'light'>(
+export function Adjust({ settings, onChange, onTry, onTidy, onClosed }: AdjustProps) {
+  function choice<K extends 'carriage' | 'margin' | 'light'>(
     name: K,
     legend: string,
     options: [Settings[K], string][],
@@ -136,6 +137,21 @@ export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
         ))}
       </fieldset>
       <label className="volume">
+        <span>Size</span>
+        <input
+          type="range"
+          min="0.7"
+          max="1.3"
+          step="0.05"
+          value={settings.size}
+          onChange={(e) => onChange({ size: Number(e.target.value) })}
+        />
+      </label>
+      <div className="desk">
+        <p>Drag the machine or the tea to move it. Click the tea to take a sip.</p>
+        <button onClick={onTidy}>Put everything back</button>
+      </div>
+      <label className="volume">
         <span>Key sound {settings.volume === 0 && <small>silent</small>}</span>
         <input
           type="range"
@@ -152,10 +168,6 @@ export function Adjust({ settings, onChange, onTry, onClosed }: AdjustProps) {
         <input type="checkbox" checked={settings.rain} onChange={(e) => onChange({ rain: e.target.checked })} />
         <span>Rain at the window</span>
       </label>
-      {choice('mistakes', 'Backspace', [
-        ['lift', 'Erases'],
-        ['strike', 'Types x over it'],
-      ])}
       {choice('carriage', 'Carriage', [
         ['moves', 'Moves as you type'],
         ['still', 'Stays still'],

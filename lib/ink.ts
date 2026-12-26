@@ -1,46 +1,36 @@
-import { invertedEffects } from '@codemirror/commands';
-import { EditorState, RangeSetBuilder, StateEffect, StateField, type Extension, type Transaction } from '@codemirror/state';
+import { RangeSetBuilder, StateEffect, StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import type { Struck } from './sheets.ts';
 
-type Range = { from: number; to: number };
+interface Over {
+  from: number;
+  to: number;
+  over: string;
+}
 
-const mapRange = (r: Range, change: { mapPos(pos: number, assoc?: number): number }) => {
-  const from = change.mapPos(r.from, 1);
-  const to = change.mapPos(r.to, -1);
-  return from < to ? { from, to } : undefined;
-};
-const strikeOut = StateEffect.define<Range>({ map: mapRange });
-const unstrike = StateEffect.define<Range>({ map: mapRange });
+/** One letter printed on top of another. */
+export const strikeOver = StateEffect.define<Over>({
+  map: ({ from, to, over }, change) => {
+    const start = change.mapPos(from, 1);
+    const end = change.mapPos(to, -1);
+    return start < end ? { from: start, to: end, over } : undefined;
+  },
+});
 
-const struckMark = Decoration.mark({});
+const struckMark = (over: string) => Decoration.mark({ over });
 
 const struckField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(marks, tr) {
     marks = marks.map(tr.changes);
     for (const effect of tr.effects) {
-      if (effect.is(strikeOut)) {
-        marks = marks.update({ add: [struckMark.range(effect.value.from, effect.value.to)] });
-      } else if (effect.is(unstrike)) {
-        const { from, to } = effect.value;
-        marks = marks.update({ filter: (a, b) => !(a === from && b === to) });
-      }
+      if (!effect.is(strikeOver)) continue;
+      const { from, to, over } = effect.value;
+      marks = marks.update({ filter: (a, b) => b <= from || a >= to, add: [struckMark(over).range(from, to)] });
     }
     return marks;
   },
 });
-
-const undoStrikes = invertedEffects.of((tr) =>
-  tr.effects.flatMap((e) =>
-    e.is(strikeOut) ? [unstrike.of(e.value)] : e.is(unstrike) ? [strikeOut.of(e.value)] : [],
-  ),
-);
-
-/** Where the last x of a transaction landed, if it struck anything out. */
-export function struckAt(tr: Transaction): number | null {
-  const hit = tr.effects.findLast((e) => e.is(strikeOut));
-  return hit ? hit.value.from : null;
-}
 
 /** The letter just typed: it stays invisible until its typebar reaches the paper. */
 const freshField = StateField.define<number>({
@@ -48,57 +38,23 @@ const freshField = StateField.define<number>({
   update: (_, tr) => (tr.isUserEvent('input.type') && tr.docChanged ? tr.newSelection.main.head - 1 : -1),
 });
 
-export function struckRanges(state: EditorState): [number, number][] {
-  const ranges: [number, number][] = [];
-  state.field(struckField).between(0, state.doc.length, (from, to) => {
+export function struckRanges(state: EditorState): Struck[] {
+  const ranges: Struck[] = [];
+  state.field(struckField).between(0, state.doc.length, (from, to, mark) => {
+    // One overprinted letter for each place in the text, so the two stay in step.
+    const over = mark.spec.over.length === 1 ? mark.spec.over.repeat(to - from) : 'x'.repeat(to - from);
     const last = ranges[ranges.length - 1];
-    if (last && last[1] >= from) last[1] = Math.max(last[1], to);
-    else ranges.push([from, to]);
+    if (last && last[1] === from) {
+      last[1] = to;
+      last[2] += over;
+    } else ranges.push([from, to, over]);
   });
   return ranges;
 }
 
-/**
- * Backspace on a machine without correction tape: step back and x over the letter.
- * An empty line can still be wound back.
- */
-export function strikePrevious(view: EditorView): boolean {
-  const { state } = view;
-  const { main } = state.selection;
-  const line = state.doc.lineAt(main.head);
-  if (!main.empty) {
-    const effects = [];
-    for (let pos = main.from; pos < main.to; pos++) {
-      const char = state.sliceDoc(pos, pos + 1);
-      if (char !== '\n' && !isStruck(state, pos)) effects.push(strikeOut.of({ from: pos, to: pos + 1 }));
-    }
-    view.dispatch({ effects, selection: { anchor: main.to }, userEvent: 'strike' });
-    return true;
-  }
-  if (line.length === 0) return false;
-  let pos = main.head;
-  while (pos > line.from && isStruck(state, pos - 1)) pos--;
-  if (pos === line.from) return true;
-  // Keep surrogate pairs together.
-  const code = state.sliceDoc(pos - 1, pos).charCodeAt(0);
-  const from = code >= 0xdc00 && code <= 0xdfff ? Math.max(line.from, pos - 2) : pos - 1;
-  view.dispatch({ effects: strikeOut.of({ from, to: pos }), userEvent: 'strike' });
-  return true;
-}
-
-function isStruck(state: EditorState, pos: number) {
-  let found = false;
-  state.field(struckField).between(pos, pos + 1, (from, to) => {
-    if (from <= pos && to > pos) {
-      found = true;
-      return false;
-    }
-  });
-  return found;
-}
-
 const INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i}` }));
-const STRUCK_INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i} struck` }));
+const struckInk = (grain: number, over: string) =>
+  Decoration.mark({ class: `ink ink${grain} struck`, attributes: { 'data-over': over } });
 
 const FRESH_INK = Array.from({ length: 7 }, (_, i) => Decoration.mark({ class: `ink ink${i} fresh` }));
 
@@ -108,22 +64,20 @@ function inkFor(view: EditorView): DecorationSet {
   const { doc } = view.state;
   const fresh = view.state.field(freshField);
   for (const { from, to } of view.visibleRanges) {
-    const struck = new Set<number>();
-    view.state.field(struckField).between(from, to, (a, b) => {
-      for (let i = a; i < b; i++) struck.add(i);
-    });
+    const struck = new Map<number, string>();
+    view.state.field(struckField).between(from, to, (a, _b, mark) => void struck.set(a, mark.spec.over));
     for (let pos = from; pos < to; ) {
       const line = doc.lineAt(pos);
       const end = Math.min(line.to, to);
       const text = line.text.slice(pos - line.from, end - line.from);
       let at = pos;
       for (const char of text) {
-        const isOut = struck.has(at);
-        if (isOut || char.trim()) {
+        const over = struck.get(at);
+        if (over || char.trim()) {
           const column = at - line.from;
-          const grain = ((column * 7919) ^ ((char.codePointAt(0) ?? 0) * 31) ^ (line.number * 131)) % 7;
-          const mark = at + char.length - 1 === fresh ? FRESH_INK : isOut ? STRUCK_INK : INK;
-          builder.add(at, at + char.length, mark[Math.abs(grain)]);
+          const grain = Math.abs(((column * 7919) ^ ((char.codePointAt(0) ?? 0) * 31) ^ (line.number * 131)) % 7);
+          const mark = over ? struckInk(grain, over) : (at + char.length - 1 === fresh ? FRESH_INK : INK)[grain];
+          builder.add(at, at + char.length, mark);
         }
         at += char.length;
       }
@@ -149,11 +103,11 @@ const inkPlugin = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
-export function ink(struck: [number, number][], length: number): Extension {
+export function ink(struck: Struck[], length: number): Extension {
   const marks = struck
     .filter(([from, to]) => from >= 0 && from < to && to <= length)
-    .flatMap(([from, to]) =>
-      Array.from({ length: to - from }, (_, i) => struckMark.range(from + i, from + i + 1)),
+    .flatMap(([from, to, over]) =>
+      Array.from({ length: to - from }, (_, i) => struckMark(over?.[i] ?? 'x').range(from + i, from + i + 1)),
     );
-  return [freshField, struckField.init(() => Decoration.set(marks, true)), undoStrikes, inkPlugin];
+  return [freshField, struckField.init(() => Decoration.set(marks, true)), inkPlugin];
 }

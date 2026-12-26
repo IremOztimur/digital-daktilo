@@ -1,8 +1,11 @@
+/** From, to, and the letters printed on top. Pages kept by older versions have no letters: those were x. */
+export type Struck = [from: number, to: number, over?: string];
+
 export interface Sheet {
   id: string;
   text: string;
-  /** Characters struck out with x, as [from, to] ranges into the text. */
-  struck: [number, number][];
+  /** Letters that were typed over. */
+  struck: Struck[];
   updated: number;
 }
 

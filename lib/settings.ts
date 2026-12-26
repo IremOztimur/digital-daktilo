@@ -2,8 +2,9 @@ import type { MachineId } from './sound.ts';
 
 export interface Settings {
   machine: MachineId;
+  /** 1 fills the window comfortably. */
+  size: number;
   volume: number;
-  mistakes: 'lift' | 'strike';
   carriage: 'moves' | 'still';
   margin: 'returns' | 'locks';
   keys: boolean;
@@ -17,8 +18,8 @@ export function loadSettings(): Settings {
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const defaults: Settings = {
     machine: 'pistachio',
+    size: 1,
     volume: 0.5,
-    mistakes: 'lift',
     carriage: calm ? 'still' : 'moves',
     margin: 'returns',
     keys: true,
@@ -37,5 +38,35 @@ export function storeSettings(settings: Settings) {
     localStorage.setItem(KEY, JSON.stringify(settings));
   } catch {
     // Preferences are not worth interrupting anyone for.
+  }
+}
+
+/** Where things were left on the desk. The machine is kept as a share of the window, so it fits any screen. */
+export interface Desk {
+  machine: { x: number; y: number };
+  tea: { x: number; z: number } | null;
+}
+
+export const TIDY: Desk = { machine: { x: 0, y: 0 }, tea: null };
+const DESK = 'daktilo.desk';
+
+export function loadDesk(): Desk {
+  try {
+    const { machine, tea } = JSON.parse(localStorage.getItem(DESK) ?? '{}');
+    const ok = (...n: unknown[]) => n.every(Number.isFinite);
+    return {
+      machine: machine && ok(machine.x, machine.y) ? { x: machine.x, y: machine.y } : TIDY.machine,
+      tea: tea && ok(tea.x, tea.z) ? { x: tea.x, z: tea.z } : null,
+    };
+  } catch {
+    return TIDY;
+  }
+}
+
+export function storeDesk(desk: Desk) {
+  try {
+    localStorage.setItem(DESK, JSON.stringify(desk));
+  } catch {
+    // It will simply be tidy next time.
   }
 }

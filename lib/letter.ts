@@ -1,5 +1,5 @@
 import type { MachineId } from './sound.ts';
-import { sheetTitle } from './sheets.ts';
+import { sheetTitle, type Struck } from './sheets.ts';
 
 /*
  * A typed page as an email. The rules come from the clients, not from taste:
@@ -17,7 +17,7 @@ export type Stationery = keyof typeof STATIONERY;
 
 export interface Letter {
   text: string;
-  struck: [number, number][];
+  struck: Struck[];
   stationery: Stationery;
   machine: MachineId;
   from: string;

@@ -1,15 +1,16 @@
 'use client';
 
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { EditorState, type Transaction } from '@codemirror/state';
+import { standardKeymap } from '@codemirror/commands';
+import { EditorState, Prec, type Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import { ink, strikePrevious, struckAt, struckRanges } from '@/lib/ink';
-import { loadSettings, storeSettings, type Settings } from '@/lib/settings';
+import { ink, struckRanges } from '@/lib/ink';
+import { loadDesk, loadSettings, storeDesk, storeSettings, type Settings } from '@/lib/settings';
 import { blankSheet, fileName, lastSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
 import { keyFor } from '@/lib/keys';
 import { DaktiloSound, returnSeconds } from '@/lib/sound';
 import { Stage } from '@/lib/stage';
+import { backKey, feedText, keystroke, permanentInk, returnKey, sameLetter, strikeKey } from '@/lib/typing';
 import { Adjust, Drawer } from './Controls';
 import { LetterPanel } from './LetterPanel';
 
@@ -18,6 +19,17 @@ const BELL_BEFORE = 7;
 const LINE_WIDTH = 62;
 /** Distance from the bottom of the text window to the middle of the line being written. */
 const LINE_FOOT = 26;
+
+/** Size of the machine at which it fills a window like this one, without losing its keys. */
+function fitZoom(width: number, height: number) {
+  return width > 720 && height > 520 ? Math.min(2, Math.max(0.8, Math.min(width / 1115, height / 800))) : 1;
+}
+
+/** One key on the page. */
+function type(editor: EditorView, char: string) {
+  const { main } = editor.state.selection;
+  editor.dispatch(char === '\n' ? returnKey(editor.state, editor.moveToLineBoundary(main, true).head) : strikeKey(editor.state, char));
+}
 
 function isLampHour() {
   const hour = new Date().getHours();
@@ -37,13 +49,12 @@ export default function Daktilo() {
   const paper = useRef<HTMLDivElement>(null);
   const printout = useRef<HTMLPreElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const near = useRef<HTMLCanvasElement>(null);
   const stage = useRef<Stage | null>(null);
   const lastDown = useRef<{ code: string; at: number } | null>(null);
   const holding = useRef(new Map<string, string>());
-  /** While x-ing out, the machine works on an earlier letter than the caret. */
-  const aim = useRef<number | null>(null);
-  const homing = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stickyShift = useRef(false);
+  const locked = useRef<(char: string) => boolean>(() => false);
   const view = useRef<EditorView | null>(null);
   const feed = useRef(0);
   const held = useRef(false);
@@ -78,7 +89,7 @@ export default function Daktilo() {
       stickyShift.current = false;
       stage.current?.setShift(false);
     }
-    editor.dispatch(editor.state.replaceSelection(char), { userEvent: 'input.type' });
+    if (!locked.current(char)) type(editor, char);
   }, []);
 
   /** Bring the caret back to the strike point: carriage sideways, paper up or down. */
@@ -88,7 +99,7 @@ export default function Daktilo() {
     editor.requestMeasure({
       key: 'carriage',
       read: () => {
-        const head = aim.current ?? editor.state.selection.main.head;
+        const head = editor.state.selection.main.head;
         const caret = editor.coordsAtPos(head, 1);
         const content = editor.contentDOM.getBoundingClientRect();
         const style = getComputedStyle(editor.contentDOM);
@@ -187,30 +198,16 @@ export default function Daktilo() {
   const hear = useEffectEvent((transactions: readonly Transaction[]) => {
     let typed: '' | 'char' | 'return' = '';
     for (const tr of transactions) {
-      if (tr.isUserEvent('strike')) {
-        aim.current = struckAt(tr);
-        clearTimeout(homing.current);
-        // Step back to the letter, x it out, then return to where you were.
-        setTimeout(() => press('x'), 60);
-        homing.current = setTimeout(() => {
-          aim.current = null;
-          align('');
-        }, 420);
-      } else if (tr.isUserEvent('delete')) sound.back();
-      else if (tr.isUserEvent('input.paste') || tr.isUserEvent('input.drop')) sound.paper();
-      else if (tr.isUserEvent('input') && tr.docChanged) {
-        let inserted = '';
-        tr.changes.iterChanges((_a, _b, _c, _d, text) => {
-          inserted += text.toString();
-        });
-        aim.current = null;
-        clearTimeout(homing.current);
-        if (inserted.includes('\n')) typed = 'return';
-        else if (inserted) {
-          typed = 'char';
-          const char = [...inserted].at(-1)!;
-          press(char);
-        }
+      const key = tr.annotation(keystroke);
+      if (key === '\n') typed = 'return';
+      else if (key) {
+        typed = 'char';
+        press([...key].at(-1)!);
+      } else if (tr.isUserEvent('select.back')) sound.back();
+      else if (tr.isUserEvent('input.paste')) sound.paper();
+      else if (tr.isUserEvent('input.type.compose') && tr.docChanged) {
+        typed = 'char';
+        press(tr.newDoc.sliceString(tr.newSelection.main.head - 1, tr.newSelection.main.head));
       }
     }
     return typed;
@@ -234,9 +231,24 @@ export default function Daktilo() {
     sound.locked();
     return true;
   });
-  const backspace = useEffectEvent((editor: EditorView) =>
-    settings.mistakes === 'strike' ? strikePrevious(editor) : false,
-  );
+  const goBack = useEffectEvent((editor: EditorView) => {
+    const step = backKey(editor.state, editor.moveToLineBoundary(editor.state.selection.main, false).head);
+    if (step) editor.dispatch(step);
+    else sound.locked();
+    return true;
+  });
+  /** Everything the browser wants to put on the page goes through the keys. */
+  const typedIn = useEffectEvent((editor: EditorView, from: number, to: number, text: string) => {
+    if (editor.composing) return false;
+    if (!text) return goBack(editor);
+    // Holding a key to pick its accent swaps the letter that was just struck.
+    if (to === from + 1 && sameLetter(editor.state.sliceDoc(from, to), text)) {
+      editor.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, annotations: keystroke.of(text), userEvent: 'input.type' });
+      return true;
+    }
+    if (!atMargin(text)) type(editor, text);
+    return true;
+  });
   const flush = useEffectEvent(() => save());
 
   const showSheet = useEffectEvent(() => {
@@ -252,7 +264,10 @@ export default function Daktilo() {
     if (!el || !sheetEl) return;
     const height = window.visualViewport?.height ?? window.innerHeight;
     el.style.setProperty('--h', `${height}px`);
-    stage.current?.layout(el.clientWidth, height, sheetEl.offsetHeight - LINE_FOOT, sheetEl.offsetWidth);
+    el.style.setProperty('--zoom', `${fitZoom(el.clientWidth, height) * settings.size}`);
+    // Its usual place; how far it has been dragged from there is the stage's own business.
+    const strike = sheetEl.offsetHeight - LINE_FOOT - parseFloat(el.style.getPropertyValue('--desk-y') || '0');
+    stage.current?.layout(el.clientWidth, height, strike, sheetEl.offsetWidth);
     align('');
   });
 
@@ -264,11 +279,15 @@ export default function Daktilo() {
     showSheet();
   });
 
+  useEffect(() => {
+    locked.current = (char) => atMargin(char);
+  }, []);
+
   // Set the machine on the desk. Declared before the sheet, which reports its size to it.
   useEffect(() => {
     let built: Stage;
     try {
-      built = new Stage(canvas.current!, {
+      built = new Stage(canvas.current!, near.current!, {
         onKey: (char) => {
           if (char === 'shiftL' || char === 'shiftR') {
             stickyShift.current = !stickyShift.current;
@@ -282,7 +301,18 @@ export default function Daktilo() {
         onKeyUp: () => letGo('pointer'),
         onLever: () => typeKey('\n'),
         onCarriage: (px) => carriage.current?.style.setProperty('--shift', `${px}px`),
-      });
+        onPlace: (x, y) => {
+          const { style } = room.current!;
+          if (style.getPropertyValue('--desk-x') !== `${x}px`) style.setProperty('--desk-x', `${x}px`);
+          if (style.getPropertyValue('--desk-y') !== `${y}px`) style.setProperty('--desk-y', `${y}px`);
+        },
+        onDesk: (desk) => {
+          storeDesk(desk);
+          sound.thud();
+        },
+        onSip: (sip, swallow, down) => sound.drink(sip, swallow, down),
+        onPour: (seconds) => sound.pour(seconds),
+      }, loadDesk());
     } catch {
       queueMicrotask(() => setFlat(true));
       return;
@@ -314,8 +344,6 @@ export default function Daktilo() {
     };
     const up = (e: KeyboardEvent) => {
       shift(e);
-      // An x is struck a moment after Backspace; by then a quick tap is already over.
-      if (lastDown.current?.code === e.code) lastDown.current = null;
       letGo(e.code);
     };
     const allUp = () => {
@@ -341,8 +369,14 @@ export default function Daktilo() {
         doc: sheet.text,
         selection: { anchor: sheet.text.length },
         extensions: [
-          history(),
-          keymap.of([{ key: 'Backspace', run: (v) => backspace(v) }, ...defaultKeymap, ...historyKeymap]),
+          permanentInk(),
+          Prec.high(keymap.of([
+            { key: 'Enter', run: (v) => (type(v, '\n'), true), shift: (v) => (type(v, '\n'), true) },
+            ...['Backspace', 'Shift-Backspace', 'Mod-Backspace', 'Alt-Backspace', 'Ctrl-h'].map((key) => ({ key, run: (v: EditorView) => goBack(v) })),
+            // Nothing on this machine takes ink away.
+            ...['Delete', 'Mod-Delete', 'Alt-Delete', 'Mod-z', 'Mod-Shift-z', 'Mod-y'].map((key) => ({ key, run: () => true })),
+          ])),
+          keymap.of(standardKeymap),
           EditorView.lineWrapping,
           EditorView.domEventHandlers({
             // One press, one letter: a typebar has to fall back before it can strike again.
@@ -352,10 +386,25 @@ export default function Daktilo() {
               e.preventDefault();
               return true;
             },
+            beforeinput: (e) => {
+              if (!e.inputType.startsWith('history')) return false;
+              e.preventDefault();
+              return true;
+            },
+            paste: (e, v) => {
+              e.preventDefault();
+              const text = e.clipboardData?.getData('text/plain');
+              if (text) v.dispatch(feedText(v.state, text));
+              return true;
+            },
+            drop: (e) => {
+              e.preventDefault();
+              return true;
+            },
           }),
-          EditorView.inputHandler.of((_view, _from, _to, text) => atMargin(text)),
+          EditorView.inputHandler.of((v, from, to, text) => typedIn(v, from, to, text)),
           placeholder('Begin anywhere.'),
-          EditorView.contentAttributes.of({ 'aria-label': 'Your page', spellcheck: 'false' }),
+          EditorView.contentAttributes.of({ 'aria-label': 'Your page', spellcheck: 'false', autocorrect: 'off' }),
           ink(sheet.struck, sheet.text.length),
           // The carriage does the scrolling.
           EditorView.scrollHandler.of(() => true),
@@ -448,7 +497,7 @@ export default function Daktilo() {
       window.removeEventListener('resize', resize);
       window.visualViewport?.removeEventListener('resize', resize);
     };
-  }, [settings.volume, snapshot, sound]);
+  }, [settings.volume, settings.size, snapshot, sound]);
 
   useEffect(() => {
     sound.load();
@@ -514,6 +563,8 @@ export default function Daktilo() {
         />
       </div>
 
+      <canvas className="near" ref={near} hidden aria-hidden="true" />
+
       <nav className="controls" aria-label="Page">
         <button popoverTarget="drawer">Drawer</button>
         <button onClick={newSheet}>New sheet</button>
@@ -545,6 +596,7 @@ export default function Daktilo() {
         settings={settings}
         onChange={(patch) => setSettings((now) => ({ ...now, ...patch }))}
         onTry={() => setTimeout(() => [0, 130, 290].forEach((ms, i) => setTimeout(() => press('dak'[i]), ms)))}
+        onTidy={() => stage.current?.tidy()}
         onClosed={refocus}
       />
       <LetterPanel machine={settings.machine} page={snapshot} onSent={() => sound.bell()} onClosed={refocus} />

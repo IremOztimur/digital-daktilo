@@ -3,9 +3,6 @@
 :root {
   --paper: #f6f4ea;
   --ink: #23252b;
-  --text: 19px;
-  --line: 32px;
-  --margin: 76px;
 }
 
 [data-machine="pistachio"] { --body: #9dbb9f; --body-light: #bcd2b8; --body-dark: #6d8f78; }
@@ -14,7 +11,16 @@
 
 .room {
   --h: 100dvh;
-  --strike: calc(var(--h) * 0.5);
+  /* How large the machine and everything typed on it is drawn */
+  --zoom: 1;
+  --text: calc(19px * var(--zoom));
+  --line: calc(32px * var(--zoom));
+  --margin: calc(76px * var(--zoom));
+  /* How far the machine has been dragged from its usual place */
+  --desk-x: 0px;
+  --desk-y: 0px;
+  --rest: 0.46;
+  --strike: calc(var(--h) * var(--rest) + var(--desk-y));
   --shift: 0px;
   --chrome: #1d2426;
   --panel: #eef0ea;
@@ -26,7 +32,7 @@
   color: var(--chrome);
   font-family: var(--font-legend), sans-serif;
 }
-.room[data-keys="hidden"] { --strike: calc(var(--h) * 0.8); }
+.room[data-keys="hidden"] { --rest: 0.8; }
 .room[data-light="lamp"] {
   --chrome: #ece5d6;
   --panel: #2a2623;
@@ -34,7 +40,10 @@
 }
 
 /* The 3D machine. Its sheet is parallel to the screen, so the text below lies on it. */
-.stage { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+/* Shows the hand and the glass again above the text while they pass in front of it */
+.near { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.near[hidden] { display: none; }
 
 .carriage {
   position: absolute;
@@ -44,7 +53,7 @@
   height: calc(var(--strike) + 10px);
   font-family: var(--font-type), monospace;
   font-size: var(--text);
-  transform: translateX(calc(-50% + var(--shift)));
+  transform: translateX(calc(-50% + var(--shift) + var(--desk-x)));
   will-change: transform;
   pointer-events: none;
 }
@@ -87,7 +96,7 @@
 /* Nothing shows until the type lands */
 .fresh { animation: land 34ms step-end; }
 @keyframes land { from { opacity: 0; } }
-.struck::after { content: "x"; position: absolute; left: 0; bottom: 0; line-height: 1; text-indent: 0; }
+.struck::after { content: attr(data-over); position: absolute; left: 0; bottom: 0; line-height: 1; text-indent: 0; }
 
 /* Controls leave while you write */
 .controls {
@@ -164,6 +173,8 @@
 .volume { display: block; }
 .volume input { width: 100%; }
 .switch { margin: 10px 0 18px; }
+.desk { margin: 6px 0 20px; }
+.desk button { min-height: 40px; margin-top: 8px; padding: 0 14px; border: 1px solid currentColor; border-radius: 8px; cursor: pointer; }
 .credit { font-size: 14px; }
 .credit a { text-decoration: underline; text-underline-offset: 2px; }
 
@@ -178,13 +189,13 @@
 .printout { display: none; }
 
 @media (max-width: 720px) {
-  :root { --text: 17px; --line: 29px; --margin: 40px; }
+  .room { --text: calc(17px * var(--zoom)); --line: calc(29px * var(--zoom)); --margin: calc(40px * var(--zoom)); }
   .controls { padding: 6px 4px; }
   .controls button { padding: 0 7px; font-size: 15px; }
 }
 /* On-screen keyboard open, or a very short window: paper first */
 @media (max-height: 520px) {
-  .room { --strike: calc(var(--h) * 0.8); }
+  .room { --rest: 0.8; }
 }
 @media (prefers-reduced-motion: reduce) {
   .controls { transition: none; }

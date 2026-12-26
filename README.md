@@ -6,7 +6,8 @@ A quiet typewriter for the browser. The strike point stays where it is and the p
 - Turkish F keyboard on screen. Type on whatever keyboard you have; the matching key goes down and stays down until you let go.
 - Recorded sound, with a random but human velocity: harder strikes are louder, brighter and swing faster; little fingers and fast passages are softer; no recording repeats within the last few strikes.
 - A bell before the margin, and optional rain at the window.
-- Backspace erases, or types x over the letter if you prefer to live with your mistakes.
+- Nothing can be erased. Backspace moves the carriage back one space; typing there prints on top of what was written.
+- Drag the machine or the tea anywhere on the desk. Click the tea for a sip, and an empty glass to refill it.
 - Pages save as you type, in this browser only. Copy, print or save them as Markdown.
 
 ```bash
@@ -21,6 +22,7 @@ npm test
 - The space bar trips the same escapement, with no typebar and no ribbon.
 - A held key prints once. Shift moves the type basket.
 - Enter pulls the lever: the roller turns one line, then the carriage is dragged back to its stop.
+- Ink is permanent: no delete, no undo, no cutting, and no squeezing words in between others. Bare paper between words can still be typed on. Pasted text always goes at the end.
 - The bell rings before the margin. By default the machine then returns for you; "At the end of a line" in Adjust makes it lock instead.
 
 ## Sending letters

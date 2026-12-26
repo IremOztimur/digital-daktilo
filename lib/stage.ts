@@ -2,8 +2,11 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+import { ARM, BONES, buildHand, GRASP } from './hand';
 import { KEY_ROWS, keyFor } from './keys';
+import type { Desk } from './settings';
 import { impactSeconds, LEVER_SECONDS, type MachineId } from './sound';
+import { afterSip, FULL, isEmpty, leanFor, RIM, Tea, WALL, wallAt } from './tea';
 
 /*
  * The strike point is the origin: x right, y up, z towards the typist. One unit is about
@@ -16,6 +19,16 @@ const OUT = new THREE.Vector3(0, Math.sin(TILT), Math.cos(TILT));
 const PAPER_WIDTH = 21;
 const ROLLER = 1.25;
 const KEY_TRAVEL = 0.42;
+const DESK = -6.4;
+const TEA_SIZE = 1.12;
+const SAUCER = 3.36 * TEA_SIZE;
+
+/** One sip, in seconds: when each part of the movement ends. */
+const SIP = { reach: 0.65, grip: 0.8, lift: 1.65, tip: 2.1, drain: 3.0, level: 3.4, down: 4.25, open: 4.45, gone: 5.1 };
+const POUR_SECONDS = 1.7;
+
+/** Places for the tea, as shares of the window, in order of preference. */
+const TEA_SPOTS = [[0.135, 0.36], [0.865, 0.36], [0.13, 0.86], [0.87, 0.86]];
 
 const PAINT: Record<MachineId, { body: string; key: string; legend: string }> = {
   pistachio: { body: '#7f9f8b', key: '#1d3029', legend: '#eef0dc' },
@@ -60,6 +73,21 @@ interface Callbacks {
   onLever(): void;
   /** Carriage offset in CSS pixels, called in the same frame it is drawn. */
   onCarriage(px: number): void;
+  /** How far the machine is from its usual place, in CSS pixels, in the same frame it is drawn. */
+  onPlace(x: number, y: number): void;
+  /** Something was put down somewhere new. */
+  onDesk(desk: Desk): void;
+  /** Seconds from now until the sip, the swallow, and the glass back on its saucer. */
+  onSip(sip: number, swallow: number, down: number): void;
+  onPour(seconds: number): void;
+}
+
+interface Drag {
+  what: 'machine' | 'tea';
+  x: number;
+  y: number;
+  from: { x: number; y: number };
+  moved: boolean;
 }
 
 const SPACE = ' ';
@@ -70,6 +98,8 @@ export class Stage {
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(26, 1, 1, 400);
   private timer = new THREE.Timer();
+  /** The desk and everything on it but the machine. The machine stays at the origin, so the desk slides under it. */
+  private room = new THREE.Group();
   private machine = new THREE.Group();
   private carriage = new THREE.Group();
   private roller = new THREE.Group();
@@ -94,6 +124,22 @@ export class Stage {
   private sky = new THREE.HemisphereLight('#dfe9f2', '#8a6a4c', 0.7);
   private casement!: THREE.Group;
   private teaGlow!: THREE.MeshBasicMaterial;
+  private glow = 1;
+  private tea = new THREE.Group();
+  private cup = new THREE.Group();
+  private liquid = new Tea();
+  private brew!: THREE.Mesh;
+  private stream!: THREE.Mesh;
+  private hand: THREE.Group | null = null;
+  private level = FULL;
+  private sip: { start: number; from: number; to: number } | null = null;
+  /** When the last pour began, until the glass is full. */
+  private refill: number | null = null;
+  private teaTo = new THREE.Vector2();
+  private teaMoved = false;
+  private place = { x: 0, y: 0, share: { x: 0, y: 0 } };
+  private drag: Drag | null = null;
+  private pen: CanvasRenderingContext2D;
   private environment: THREE.WebGLRenderTarget;
   private ray = new THREE.Raycaster();
   private hot: THREE.Object3D[] = [];
@@ -120,8 +166,17 @@ export class Stage {
 
   constructor(
     private canvas: HTMLCanvasElement,
+    /** Lies above the text, for whatever passes in front of the page. */
+    private near: HTMLCanvasElement,
     private on: Callbacks,
+    desk: Desk,
   ) {
+    this.pen = near.getContext('2d')!;
+    this.place.share = { ...desk.machine };
+    if (desk.tea) {
+      this.teaTo.set(desk.tea.x, desk.tea.z);
+      this.teaMoved = true;
+    }
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     // Seeing the desk through the tea costs a second render of the scene; a small one is plenty.
@@ -142,8 +197,11 @@ export class Stage {
     this.buildCarriage();
     this.buildMachine();
     this.buildKeys();
-    this.scene.add(this.machine, this.carriage);
+    this.machine.name = this.carriage.name = 'machine';
+    this.scene.add(this.room, this.machine, this.carriage);
     this.listen();
+    // Skinning the hand takes a moment; do it once the first page is up.
+    setTimeout(() => !this.listeners.signal.aborted && this.readyHand(), 1500);
     void this.drawLettering();
   }
 
@@ -159,7 +217,7 @@ export class Stage {
     this.sun.castShadow = !lamp;
     this.lamp.castShadow = lamp;
     this.casement.visible = !lamp;
-    this.teaGlow.opacity = lamp ? 0.4 : 0.75;
+    this.glow = lamp ? 0.4 : 0.75;
     this.sky.intensity = lamp ? 0.16 : 0.6;
     this.scene.environmentIntensity = lamp ? 0.14 : 0.36;
     this.scene.background = new THREE.Color(lamp ? '#14110f' : '#4a3527');
@@ -172,10 +230,28 @@ export class Stage {
     const first = this.strikeY === 0;
     this.size = { width, height, scale: paperPx / PAPER_WIDTH, strikeY };
     if (first || this.calm.matches) this.strikeY = strikeY;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(width, height, false);
+    const ratio = Math.min(window.devicePixelRatio, 2);
+    const drawn = this.renderer.getSize(new THREE.Vector2());
+    if (drawn.x !== width || drawn.y !== height || this.renderer.getPixelRatio() !== ratio) {
+      this.renderer.setPixelRatio(ratio);
+      this.renderer.setSize(width, height, false);
+    }
     // On a phone the sheet may run off the sides, but the keyboard has to fit.
     this.machine.scale.setScalar(Math.min(0.92, width / (24.5 * this.size.scale)));
+    if (this.drag) return this.wake();
+    const place = this.placeAt(this.place.share);
+    if (first) Object.assign(this.place, place);
+    if (!this.teaMoved || !this.teaInView()) this.settleTea();
+    if (first) this.tea.position.set(this.teaTo.x, DESK, this.teaTo.y);
+    this.wake();
+  }
+
+  /** Everything back where it belongs. */
+  tidy() {
+    this.place.share = { x: 0, y: 0 };
+    this.teaMoved = false;
+    this.settleTea();
+    this.reportDesk();
     this.wake();
   }
 
@@ -311,13 +387,28 @@ export class Stage {
       return next;
     };
 
+    // Machine on the desk. Pulling it closer moves the desk away underneath, and the camera
+    // keeps its distance to the paper, so the writing stays the same size.
+    const { place } = this;
+    const goal = this.placeAt(place.share);
+    place.x = settle(place.x, goal.x, 16, 0.4);
+    place.y = settle(place.y, goal.y, 16, 0.4);
+    // Whole pixels, like the text that travels with it
+    const offset = { x: Math.round(place.x), y: Math.round(place.y) };
+    this.room.position.copy(this.roomAt(offset));
+    this.on.onPlace(offset.x, offset.y);
+    if (this.drag) this.keepApart(this.drag.what === 'machine' ? this.room.position : this.roomAt(goal));
+    const { tea } = this;
+    tea.position.x = settle(tea.position.x, this.teaTo.x, 18, 0.01);
+    tea.position.z = settle(tea.position.z, this.teaTo.y, 18, 0.01);
+
     // Carriage
     const { escape } = this;
     if (escape) {
-      const goal = now < this.impactAt ? escape.base : now < this.looseAt ? escape.slip : escape.to;
-      shift.value = settle(shift.value, goal, goal === escape.to ? 85 : 130, 0.15);
+      const target = now < this.impactAt ? escape.base : now < this.looseAt ? escape.slip : escape.to;
+      shift.value = settle(shift.value, target, target === escape.to ? 85 : 130, 0.15);
       if (now < this.impactAt || (now < this.looseAt && this.looseAt < Infinity)) busy = true;
-      if (goal === escape.to && shift.value === goal) this.escape = null;
+      if (target === escape.to && shift.value === target) this.escape = null;
       shift.from = shift.to;
       shift.time = 0;
     }
@@ -375,31 +466,267 @@ export class Stage {
     this.spools[1].rotation.y = spun * 0.72;
 
     // Sheet
-    const visible = Math.min(this.rise, this.strikeY + 60) / size.scale;
+    this.strikeY = settle(this.strikeY, size.strikeY, 9, 0.4);
+    const strikeY = this.strikeY + offset.y;
+    const visible = Math.min(this.rise, strikeY + 60) / size.scale;
     this.sheet.visible = visible > 0.01;
     this.sheet.scale.y = Math.max(0.01, visible);
     this.sheet.position.copy(UP).multiplyScalar(visible / 2);
     const grain = this.sheet.material.map!;
     grain.repeat.set(PAPER_WIDTH / 9, visible / 9);
     grain.offset.y = -(this.rise / size.scale / 9) % 1;
-    if (this.rise > this.strikeY + 60) grain.offset.y += (this.rise / size.scale - visible) / 9;
+    if (this.rise > strikeY + 60) grain.offset.y += (this.rise / size.scale - visible) / 9;
 
-    // Camera: square to the sheet, slid so the strike point lands on its place on screen
-    this.strikeY = settle(this.strikeY, size.strikeY, 9, 0.4);
-    const half = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const distance = size.height / (2 * size.scale * half);
-    const centre = UP.clone().multiplyScalar((this.strikeY - size.height / 2) / size.scale);
-    this.camera.aspect = size.width / size.height;
-    this.camera.position.copy(centre).addScaledVector(OUT, distance);
-    this.camera.lookAt(centre);
-    this.camera.updateProjectionMatrix();
+    this.aim(offset.x, strikeY);
+    const drinking = this.moveTea();
+    if (drinking) busy = true;
+    // A moving hand fills the shadow map every frame; every other one looks the same and costs half.
+    this.renderer.shadowMap.autoUpdate = !drinking || !this.renderer.shadowMap.autoUpdate;
 
     this.renderer.render(this.scene, this.camera);
+    this.drawNear(drinking && this.sip !== null);
     if (!busy) {
       this.running = false;
       this.renderer.setAnimationLoop(null);
     }
   };
+
+  /** Camera: square to the sheet, slid so the strike point lands on its place on screen. */
+  private aim(x: number, strikeY: number) {
+    const { size, camera } = this;
+    const half = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const distance = size.height / (2 * size.scale * half);
+    const centre = UP.clone().multiplyScalar((strikeY - size.height / 2) / size.scale);
+    centre.x -= x / size.scale;
+    camera.aspect = size.width / size.height;
+    camera.position.copy(centre).addScaledVector(OUT, distance);
+    camera.lookAt(centre);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+  }
+
+  // ---- Where things stand --------------------------------------------------------------
+
+  /** Pixels from the usual place for a share of the window, kept where the page can still be read. */
+  private placeAt(share: { x: number; y: number }) {
+    const { width, height, strikeY, scale } = this.size;
+    const { clamp } = THREE.MathUtils;
+    const top = Math.max(height * 0.2, scale * 4.3);
+    return {
+      x: clamp(share.x * width, -width * 0.42, width * 0.42),
+      y: clamp(share.y * height, Math.min(0, top - strikeY), Math.max(0, height * 0.9 - strikeY)),
+    };
+  }
+
+  private roomAt({ x, y }: { x: number; y: number }) {
+    return new THREE.Vector3(-x / this.size.scale, 0, -y / (this.size.scale * Math.sin(TILT)));
+  }
+
+  /** The spot on the desk under a point of the window, for a camera already aimed. */
+  private onDeskAt(x: number, y: number, room: THREE.Vector3) {
+    this.ray.setFromCamera(new THREE.Vector2(x * 2 - 1, 1 - y * 2), this.camera);
+    const { origin, direction } = this.ray.ray;
+    const hit = origin.clone().addScaledVector(direction, (DESK - origin.y) / direction.y).sub(room);
+    return new THREE.Vector2(hit.x, hit.z);
+  }
+
+  /** Slide the tea out from under the machine, the short way. */
+  private clearOf(at: THREE.Vector2, room: THREE.Vector3) {
+    const p = at.clone().add(new THREE.Vector2(room.x, room.z));
+    const s = this.machine.scale.x;
+    // The case, then the wider strip the carriage sweeps
+    for (const [half, back, front] of [[12.2 * s, -4, 12.8 * s], [24, -4, 0.6]]) {
+      const [x, z0, z1] = [half + SAUCER, back - SAUCER, front + SAUCER];
+      if (Math.abs(p.x) >= x || p.y <= z0 || p.y >= z1) continue;
+      const side = x - Math.abs(p.x);
+      if (side < p.y - z0 && side < z1 - p.y) p.x = Math.sign(p.x || -1) * x;
+      else p.y = p.y - z0 < z1 - p.y ? z0 : z1;
+    }
+    return p.sub(new THREE.Vector2(room.x, room.z));
+  }
+
+  private keepApart(room: THREE.Vector3) {
+    this.teaTo.copy(this.clearOf(this.teaTo, room));
+  }
+
+  /** Find the tea a free place in view, now that the machine is where it is going to be. */
+  private settleTea() {
+    const goal = this.placeAt(this.place.share);
+    const room = this.roomAt(goal);
+    this.aim(goal.x, this.size.strikeY + goal.y);
+    const spots = TEA_SPOTS.map(([x, y]) => {
+      // On a narrow window the whole saucer still has to fit beside the edge.
+      const saucer = Math.min(0.5, (SAUCER * this.size.scale) / this.size.width);
+      const wish = this.onDeskAt(THREE.MathUtils.clamp(x, saucer, 1 - saucer), y, room);
+      const free = this.clearOf(wish, room);
+      return { free, off: wish.distanceTo(free) + (this.inView(free, room) ? 0 : 100) + (this.behindSheet(free, room) ? 50 : 0) };
+    });
+    this.teaTo.copy((spots.find((s) => s.off < 2) ?? spots.reduce((a, b) => (b.off < a.off ? b : a))).free);
+  }
+
+  private inView(at: THREE.Vector2, room: THREE.Vector3) {
+    const p = new THREE.Vector3(at.x, DESK + 1, at.y).add(room).project(this.camera);
+    return Math.abs(p.x) < 0.94 && Math.abs(p.y) < 0.94;
+  }
+
+  /** Whether the sheet, where the carriage stands now, hides the glass. The camera has to be aimed. */
+  private behindSheet(at: THREE.Vector2, room: THREE.Vector3) {
+    const { camera, shift, size } = this;
+    const glass = new THREE.Vector3(at.x, DESK + 3.5, at.y).add(room).project(camera);
+    const line = new THREE.Vector3(shift.to / size.scale, 0, 0).project(camera);
+    const edge = new THREE.Vector3(shift.to / size.scale + PAPER_WIDTH / 2 + 2.5, 0, 0).project(camera).x - line.x;
+    return at.y + room.z < 0 && glass.y > line.y && Math.abs(glass.x - line.x) < edge;
+  }
+
+  private teaInView() {
+    const goal = this.placeAt(this.place.share);
+    this.aim(goal.x, this.size.strikeY + goal.y);
+    return this.inView(this.teaTo, this.roomAt(goal));
+  }
+
+  private reportDesk() {
+    this.on.onDesk({ machine: { ...this.place.share }, tea: this.teaMoved ? { x: this.teaTo.x, z: this.teaTo.y } : null });
+  }
+
+  // ---- Tea -----------------------------------------------------------------------------
+
+  private readyHand() {
+    if (this.hand) return this.hand;
+    this.hand = buildHand();
+    this.hand.visible = false;
+    this.cup.add(this.hand);
+    return this.hand;
+  }
+
+  private drink() {
+    const now = this.clock();
+    if (this.sip || this.refill !== null) return;
+    if (isEmpty(this.level)) {
+      this.refill = now;
+      this.on.onPour(this.calm.matches ? 0.5 : POUR_SECONDS);
+    } else if (this.calm.matches) {
+      this.level = afterSip(this.level);
+      this.on.onSip(0, 0.4, 0.8);
+    } else {
+      this.readyHand();
+      this.sip = { start: now, from: this.level, to: afterSip(this.level) };
+      this.on.onSip(SIP.tip - 0.1, SIP.drain - 0.25, SIP.down);
+    }
+    this.wake();
+  }
+
+  /** Returns whether anything is still moving. */
+  private moveTea() {
+    const { cup, now, sip } = this;
+    const ramp = (from: number, to: number, t: number) => THREE.MathUtils.smoothstep(t, from, to);
+    const pouring = this.refill === null || this.calm.matches ? POUR_SECONDS : now - this.refill;
+    this.stream.visible = pouring < POUR_SECONDS;
+    if (this.refill !== null) {
+      this.level = THREE.MathUtils.lerp(0.5, FULL, ramp(0.12, POUR_SECONDS, pouring));
+      if (pouring >= POUR_SECONDS) this.refill = null;
+      // The stream falls from the spout, then its tail falls too.
+      const tail = ramp(POUR_SECONDS - 0.2, POUR_SECONDS, pouring);
+      const top = THREE.MathUtils.lerp(40, this.level, tail);
+      const foot = THREE.MathUtils.lerp(40, this.level, Math.min(1, pouring / 0.14));
+      this.stream.scale.y = Math.max(0.01, top - foot);
+      this.stream.position.y = foot;
+    }
+
+    let lifted = 0;
+    if (sip) {
+      const t = now - sip.start;
+      const hand = this.readyHand();
+      const held = ramp(0, SIP.reach, t) * (1 - ramp(SIP.open, SIP.gone, t));
+      const closed = ramp(SIP.reach * 0.55, SIP.grip, t) * (1 - ramp(SIP.down, SIP.open + 0.15, t));
+      lifted = ramp(SIP.grip, SIP.lift, t) * (1 - ramp(SIP.level, SIP.down, t));
+      const lean = ramp(SIP.lift - 0.35, SIP.tip, t) * (1 - ramp(SIP.drain, SIP.level + 0.15, t));
+      this.level = THREE.MathUtils.lerp(sip.from, sip.to, ramp(SIP.tip - 0.1, SIP.drain, t));
+
+      // Take it with the hand on that side of the machine.
+      const { size, camera } = this;
+      const home = this.tea.localToWorld(new THREE.Vector3(0, 0.36, 0));
+      const seen = home.clone().project(camera);
+      const side = seen.x > 0 ? -1 : 1;
+      hand.scale.x = side;
+      hand.visible = held > 0;
+      hand.position.copy(ARM).multiplyScalar((1 - held) * 26).addScaledVector(GRASP, (1 - closed) * 2.6);
+      hand.position.x *= side;
+
+      // To the mouth: low in view, nearly halfway to the eye
+      const mouth = new THREE.Vector3(-0.42 * side, -0.62, 0.5).unproject(camera).sub(camera.position).normalize();
+      const reach = (size.height / (2 * size.scale * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)))) * 0.62;
+      const lips = camera.position.clone().addScaledVector(mouth, reach);
+      const path = home.clone().lerp(lips, lifted);
+      path.y += Math.sin(lifted * Math.PI) * 1.2;
+      cup.position.copy(this.tea.worldToLocal(path));
+      cup.rotation.set(lean * leanFor((sip.from + sip.to) / 2), 0, lean * -0.12 * side);
+      if (t > SIP.gone) {
+        this.sip = null;
+        hand.visible = false;
+        this.level = sip.to;
+      }
+    }
+    if (!this.sip) {
+      cup.position.set(0, 0.36, 0);
+      cup.rotation.set(0, 0, 0);
+    }
+    this.liquid.pour(this.level, new THREE.Vector3(0, 1, 0).applyQuaternion(cup.quaternion.clone().invert()));
+    this.brew.visible = !isEmpty(this.level);
+    this.teaGlow.opacity = this.glow * (1 - Math.min(1, lifted * 4)) * THREE.MathUtils.smoothstep(this.level, 0.5, 2.5);
+    return this.sip !== null || this.refill !== null;
+  }
+
+  /**
+   * The text is part of the page, above this canvas, so a hand passing in front of the sheet
+   * would go behind the words. Its outline is copied from this frame onto a layer above them.
+   */
+  private drawNear(on: boolean) {
+    const { near, pen, canvas, camera, size } = this;
+    if (!on) {
+      near.hidden = true;
+      return;
+    }
+    if (near.width !== canvas.width || near.height !== canvas.height) {
+      near.width = canvas.width;
+      near.height = canvas.height;
+    }
+    near.hidden = false;
+    const ratio = canvas.width / size.width;
+    const lens = (size.height * ratio) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+    const put = (local: THREE.Vector3, frame: THREE.Object3D, radius: number) => {
+      const p = local.clone().applyMatrix4(frame.matrixWorld).applyMatrix4(camera.matrixWorldInverse);
+      const depth = Math.max(1, -p.z);
+      return { x: canvas.width / 2 + (p.x * lens) / depth, y: canvas.height / 2 - (p.y * lens) / depth, r: (radius * TEA_SIZE * lens) / depth };
+    };
+    pen.globalCompositeOperation = 'source-over';
+    pen.clearRect(0, 0, near.width, near.height);
+    const hull = (points: { x: number; y: number }[]) => {
+      const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+      const half = (list: typeof sorted) => {
+        const out: typeof sorted = [];
+        for (const p of list) {
+          while (out.length > 1) {
+            const [a, b] = out.slice(-2);
+            if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 0) break;
+            out.pop();
+          }
+          out.push(p);
+        }
+        return out.slice(0, -1);
+      };
+      pen.beginPath();
+      for (const p of [...half(sorted), ...half(sorted.reverse())]) pen.lineTo(p.x, p.y);
+      pen.fill();
+    };
+    const circle = (c: { x: number; y: number; r: number }) =>
+      Array.from({ length: 20 }, (_, i) => ({ x: c.x + Math.cos(i * 0.31416) * c.r, y: c.y + Math.sin(i * 0.31416) * c.r }));
+    if (this.hand?.visible) for (const { a, b, ra, rb } of BONES) hull([...circle(put(a, this.hand, ra)), ...circle(put(b, this.hand, rb))]);
+    const ring = (y: number) =>
+      Array.from({ length: 24 }, (_, i) => put(new THREE.Vector3(Math.cos(i * 0.2618) * wallAt(y), y, Math.sin(i * 0.2618) * wallAt(y)), this.cup, 0));
+    for (let y = 0; y < RIM; y += RIM / 8) hull([...ring(y), ...ring(y + RIM / 8)]);
+    pen.globalCompositeOperation = 'source-in';
+    pen.drawImage(canvas, 0, 0);
+  }
 
   private poseBar(index: number, reach: number) {
     const pose = this.barPose[index];
@@ -447,9 +774,9 @@ export class Stage {
       new THREE.MeshPhysicalMaterial({ map: wood, roughness: 0.55, clearcoat: 0.25, clearcoatRoughness: 0.5 }),
     );
     desk.rotation.x = -Math.PI / 2;
-    desk.position.set(0, -6.4, -40);
+    desk.position.set(0, DESK, -40);
     desk.receiveShadow = true;
-    this.scene.add(desk);
+    this.room.add(desk);
 
     // Sunlight comes through a window we never see, only its bars on the desk.
     this.sun.position.set(-34, 46, 6);
@@ -469,7 +796,7 @@ export class Stage {
       casement.add(bar);
     }
     this.casement = casement;
-    this.scene.add(casement);
+    this.room.add(casement);
     this.lamp.position.set(25, 36, 24);
     this.lamp.target.position.set(0, -1, -1);
     this.lamp.shadow.mapSize.set(2048, 2048);
@@ -477,7 +804,7 @@ export class Stage {
     this.lamp.shadow.camera.far = 110;
     this.lamp.shadow.radius = 4;
     this.lamp.shadow.normalBias = 0.16;
-    this.scene.add(this.sun, this.sun.target, this.lamp, this.lamp.target, this.sky);
+    this.room.add(this.sun, this.sun.target, this.lamp, this.lamp.target, this.sky);
 
     this.buildTea();
   }
@@ -488,50 +815,41 @@ export class Stage {
    * is almost invisible, so only what it reflects is drawn.
    */
   private buildTea() {
-    const tea = new THREE.Group();
-    tea.position.set(-15, -6.4, -10.5);
-    tea.rotation.y = -0.5;
-    tea.scale.setScalar(1.12);
+    const { tea, cup } = this;
+    tea.scale.setScalar(TEA_SIZE);
     const env = this.environment.texture;
-    const lathe = (points: readonly (readonly [number, number])[], smooth = 0) => {
-      const line = points.map(([r, y]) => new THREE.Vector2(r, y));
-      return new THREE.LatheGeometry(smooth ? new THREE.SplineCurve(line).getPoints(smooth) : line, 72);
-    };
-
-    // Outside of the glass, foot to rim: round belly, pinched waist, open lip
-    const outside = [[1.12, 0], [1.3, 0.12], [1.52, 0.7], [1.6, 1.4], [1.45, 2.2], [1.22, 3], [1.2, 3.5], [1.4, 4.3], [1.72, 5.2]] as const;
-    const wall = new THREE.SplineCurve(outside.map(([r, y]) => new THREE.Vector2(r, y)));
-    const reflection = (strength: number, side: THREE.Side) =>
+    const lathe = (points: readonly (readonly [number, number])[]) => new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), 72);
+    // `edge` holds back the mirror-like outline real glass only has against a bright room.
+    const reflection = (strength: number, edge: number, side: THREE.Side) =>
       new THREE.MeshPhysicalMaterial({
-        color: '#000000', roughness: 0.02, ior: 1.5, envMap: env, envMapIntensity: strength,
+        color: '#000000', roughness: 0.03, ior: 1.5, specularIntensity: edge, envMap: env, envMapIntensity: strength,
         transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side,
       });
-    const lift = 0.36;
-    const shell = new THREE.Mesh(new THREE.LatheGeometry(wall.getPoints(60), 72), reflection(0.95, THREE.FrontSide));
-    const back = new THREE.Mesh(shell.geometry, reflection(0.7, THREE.BackSide));
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.035, 12, 72).rotateX(Math.PI / 2).translate(0, 5.2, 0), reflection(1.8, THREE.FrontSide));
+    const shell = new THREE.Mesh(new THREE.LatheGeometry(WALL.getPoints(60), 72), reflection(1, 0.09, THREE.FrontSide));
+    const back = new THREE.Mesh(shell.geometry, reflection(0.8, 0.06, THREE.BackSide));
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(1.7, 0.032, 12, 72).rotateX(Math.PI / 2).translate(0, RIM, 0), reflection(1, 0.6, THREE.FrontSide));
     shell.renderOrder = 3;
     lip.renderOrder = 4;
     back.renderOrder = 1;
 
-    // Tea: a thick glass foot below it, a finger of empty glass above
-    const level = 4.35;
-    const inner = wall.getPoints(80).filter((p) => p.y > 0.55 && p.y < level).map((p) => new THREE.Vector2(p.x - 0.1, p.y));
-    const bottom = inner[0];
-    const surface = inner[inner.length - 1];
-    const liquid = new THREE.Mesh(
-      new THREE.LatheGeometry([new THREE.Vector2(0, bottom.y - 0.1), new THREE.Vector2(bottom.x * 0.8, bottom.y - 0.06), ...inner, new THREE.Vector2(surface.x - 0.06, level - 0.05), new THREE.Vector2(0, level - 0.05)], 72),
+    this.brew = new THREE.Mesh(
+      this.liquid.geometry,
       new THREE.MeshPhysicalMaterial({
-        color: '#ffffff', roughness: 0.03, ior: 1.33, envMap: env, envMapIntensity: 0.12,
-        transmission: 1, thickness: 1.7, attenuationColor: '#d4781c', attenuationDistance: 1.1,
-        emissive: '#7a3204', emissiveIntensity: 0.32,
+        color: '#ffffff', roughness: 0.03, ior: 1.33, specularIntensity: 0.8, envMap: env, envMapIntensity: 0.3,
+        transmission: 1, thickness: 1.7, attenuationColor: '#dc8420', attenuationDistance: 1.25,
+        emissive: '#8a4206', emissiveIntensity: 0.34,
       }),
     );
-    liquid.castShadow = true;
+    this.brew.castShadow = true;
     const foot = new THREE.Mesh(
-      lathe([[0, 0], [1.1, 0], [1.28, 0.12], [1.42, 0.5], [0, 0.5]]),
-      new THREE.MeshPhysicalMaterial({ color: '#ffffff', roughness: 0.05, ior: 1.5, transmission: 1, thickness: 0.5, attenuationColor: '#e2a067', attenuationDistance: 1.4, envMap: env, envMapIntensity: 1 }),
+      lathe([[0, 0], [1.1, 0], [1.28, 0.12], [1.4, 0.42], [0, 0.4]]),
+      new THREE.MeshPhysicalMaterial({ color: '#e9ddcf', roughness: 0.08, ior: 1.5, specularIntensity: 0.3, transmission: 1, thickness: 0.5, attenuationColor: '#efdcc2', attenuationDistance: 1.6, envMap: env, envMapIntensity: 0.4 }),
     );
+    this.stream = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.13, 0.08, 1, 16).translate(0, 0.5, 0),
+      new THREE.MeshPhysicalMaterial({ color: '#b5561a', roughness: 0.05, transparent: true, opacity: 0.85 }),
+    );
+    this.stream.visible = false;
     this.teaGlow = new THREE.MeshBasicMaterial({
       map: canvasTexture(128, 128, (g) => {
         const fade = g.createRadialGradient(64, 64, 6, 64, 64, 62);
@@ -546,13 +864,12 @@ export class Stage {
     // Light that has been through the tea, pooled on the china
     const pool = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 2.8).rotateX(-Math.PI / 2), this.teaGlow);
     pool.position.set(0.5, 0.365, 0.35);
-    const glass = new THREE.Group();
-    glass.position.y = lift;
-    glass.add(back, liquid, foot, shell, lip);
+    cup.position.y = 0.36;
+    cup.add(back, this.brew, foot, shell, lip, this.stream);
 
     // Saucer: white china with the usual thin red and gold lines
     const china = canvasTexture(8, 512, (g, w, h) => {
-      g.fillStyle = '#f4f1ea';
+      g.fillStyle = '#d9cfbd';
       g.fillRect(0, 0, w, h);
       g.fillStyle = '#a3261c';
       g.fillRect(0, h * 0.13, w, h * 0.035);
@@ -564,26 +881,40 @@ export class Stage {
     const at = dish.attributes.position;
     const uv = dish.attributes.uv;
     for (let i = 0; i < at.count; i++) uv.setXY(i, 0.5, 0.02 + (Math.hypot(at.getX(i), at.getZ(i)) / 3.4) * 0.96);
-    this.solid(dish, new THREE.MeshPhysicalMaterial({ map: china, roughness: 0.22, clearcoat: 0.6, clearcoatRoughness: 0.1, side: THREE.DoubleSide, shadowSide: THREE.BackSide }), tea);
+    this.solid(dish, new THREE.MeshPhysicalMaterial({ map: china, roughness: 0.38, clearcoat: 0.3, clearcoatRoughness: 0.25, side: THREE.DoubleSide, shadowSide: THREE.BackSide }), tea);
 
-    const sugar = new THREE.MeshStandardMaterial({ color: '#f7f5ef', roughness: 0.95 });
+    const sugar = new THREE.MeshStandardMaterial({ color: '#e6dfd0', roughness: 0.95 });
     for (const [x, z, turn] of [[-2.1, 0.9, 0.5], [-1.95, -0.35, -0.25]]) {
       const cube = this.solid(new RoundedBoxGeometry(0.8, 0.52, 0.62, 3, 0.05), sugar, tea);
       cube.position.set(x, 0.79, z);
       cube.rotation.set(0, turn, 0.16);
     }
 
+    // Spoon: brushed steel, solid all through, its bowl on the china and its stem over the rim
+    const steel = new THREE.MeshStandardMaterial({ color: '#8d9092', metalness: 0.85, roughness: 0.38 });
     const spoon = new THREE.Group();
-    const stem = this.solid(new THREE.CapsuleGeometry(0.075, 3.4, 6, 12).rotateZ(Math.PI / 2), this.chrome, spoon);
+    const bowl = this.solid(
+      new THREE.LatheGeometry([[0, -0.3], [0.25, -0.26], [0.42, -0.14], [0.5, 0], [0.46, 0.02], [0.38, -0.08], [0.22, -0.18], [0, -0.22]].map(([r, y]) => new THREE.Vector2(r, y)), 40),
+      steel, spoon,
+    );
+    bowl.scale.set(1.4, 0.8, 0.9);
+    const spine = new THREE.CatmullRomCurve3([[0.6, 0, 0], [1.1, 0.1, 0], [2.6, 0.2, 0], [4.3, 0.3, 0]].map((p) => new THREE.Vector3(...p)));
+    const stem = this.solid(new THREE.TubeGeometry(spine, 32, 0.085, 12), steel, spoon);
     stem.scale.z = 1.5;
-    const bowl = this.solid(new THREE.SphereGeometry(0.5, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), this.chrome.clone(), spoon);
-    (bowl.material as THREE.Material).side = THREE.DoubleSide;
-    bowl.scale.set(1.35, 0.4, 0.85);
-    bowl.position.set(-2.25, 0.04, 0);
-    spoon.position.set(1.0, 0.92, 2.2);
-    spoon.rotation.set(0, 0.22, 0.03);
-    tea.add(pool, glass, spoon);
-    this.scene.add(tea);
+    const end = this.solid(new THREE.SphereGeometry(0.17, 20, 12), steel, spoon);
+    end.scale.set(1.5, 0.55, 1);
+    end.position.set(4.35, 0.3, 0);
+    spoon.position.set(-1.05, 0.9, 2.35);
+    spoon.rotation.y = -0.12;
+
+    // Unseen, simpler shapes to catch the pointer
+    const unseen = new THREE.MeshBasicMaterial({ visible: false });
+    const grab = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.7, 5.4, 16).translate(0, 3, 0), unseen);
+    const under = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 2.4, 0.9, 24).translate(0, 0.45, 0), unseen);
+    tea.name = 'tea';
+    tea.add(pool, cup, spoon, grab, under);
+    this.hot.push(tea);
+    this.room.add(tea);
   }
 
   private buildCarriage() {
@@ -912,9 +1243,14 @@ export class Stage {
     const box = this.canvas.getBoundingClientRect();
     const at = new THREE.Vector2(((e.clientX - box.left) / box.width) * 2 - 1, 1 - ((e.clientY - box.top) / box.height) * 2);
     this.ray.setFromCamera(at, this.camera);
-    let hit: THREE.Object3D | null = this.ray.intersectObjects(this.hot, true)[0]?.object ?? null;
-    while (hit && !this.hot.includes(hit)) hit = hit.parent;
+    let hit: THREE.Object3D | null = this.ray.intersectObjects([this.tea, this.machine, this.carriage], true)[0]?.object ?? null;
+    while (hit && !this.hot.includes(hit) && hit !== this.machine && hit !== this.carriage) hit = hit.parent;
     return hit?.name ?? null;
+  }
+
+  private point01(e: PointerEvent): [number, number] {
+    const box = this.canvas.getBoundingClientRect();
+    return [(e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height];
   }
 
   private listen() {
@@ -922,8 +1258,18 @@ export class Stage {
     this.canvas.addEventListener('pointerdown', (e) => {
       // Keep the caret where it is.
       e.preventDefault();
+      if (e.button !== 0 || this.drag) return;
       const hit = this.pick(e);
-      if (hit === 'lever') this.on.onLever();
+      if (hit === 'machine' || hit === 'tea') {
+        if (hit === 'tea' && this.sip) return;
+        const { place } = this;
+        const goal = this.placeAt(place.share);
+        // Where on the saucer it was taken hold of
+        const grip = this.onDeskAt(...this.point01(e), this.room.position);
+        const from = hit === 'machine' ? goal : { x: this.teaTo.x - grip.x, y: this.teaTo.y - grip.y };
+        this.drag = { what: hit, x: e.clientX, y: e.clientY, from, moved: false };
+        this.canvas.setPointerCapture(e.pointerId);
+      } else if (hit === 'lever') this.on.onLever();
       else if (hit !== null) {
         this.pressed = hit;
         this.on.onKey(hit);
@@ -931,11 +1277,38 @@ export class Stage {
     }, { signal });
     this.canvas.addEventListener('mousedown', (e) => e.preventDefault(), { signal });
     this.canvas.addEventListener('pointermove', (e) => {
-      this.canvas.style.cursor = this.pick(e) === null ? '' : 'pointer';
+      const { drag, size } = this;
+      if (!drag) {
+        const hit = this.pick(e);
+        this.canvas.style.cursor = hit === null ? '' : hit === 'machine' ? 'grab' : 'pointer';
+        return;
+      }
+      const [dx, dy] = [e.clientX - drag.x, e.clientY - drag.y];
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      this.canvas.style.cursor = 'grabbing';
+      if (drag.what === 'machine') {
+        const goal = this.placeAt({ x: (drag.from.x + dx) / size.width, y: (drag.from.y + dy) / size.height });
+        this.place.share = { x: goal.x / size.width, y: goal.y / size.height };
+      } else {
+        this.teaMoved = true;
+        this.teaTo.copy(this.onDeskAt(...this.point01(e), this.room.position)).add(new THREE.Vector2(drag.from.x, drag.from.y));
+      }
+      this.wake();
     }, { signal });
-    const up = () => {
+    const up = (e: PointerEvent) => {
       if (this.pressed !== null) this.on.onKeyUp(this.pressed);
       this.pressed = null;
+      const { drag } = this;
+      this.drag = null;
+      if (!drag) return;
+      this.canvas.style.cursor = drag.what === 'machine' ? 'grab' : 'pointer';
+      if (drag.moved) {
+        this.keepApart(this.roomAt(this.placeAt(this.place.share)));
+        if (!this.teaInView() || (!this.teaMoved && this.behindSheet(this.teaTo, this.roomAt(this.placeAt(this.place.share))))) this.settleTea();
+        this.reportDesk();
+        this.wake();
+      } else if (drag.what === 'tea' && e.type === 'pointerup') this.drink();
     };
     window.addEventListener('pointerup', up, { signal });
     window.addEventListener('pointercancel', up, { signal });

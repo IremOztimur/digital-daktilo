@@ -87,6 +87,15 @@ interface PlayOptions {
   length?: number;
 }
 
+interface Swell {
+  at: number;
+  length: number;
+  from: number;
+  to: number;
+  gain: number;
+  q?: number;
+}
+
 const BANK = '/sounds/erika-5.flac';
 
 export class DaktiloSound {
@@ -269,6 +278,82 @@ export class DaktiloSound {
         delay: i * 0.055 + Math.random() * 0.018,
       });
     }
+  }
+
+  /**
+   * A sip of tea: air over the rim, one small swallow, and the glass set back on the china.
+   * Times are seconds from now, taken from the hand's own movement.
+   */
+  drink(sip: number, swallow: number, down: number) {
+    this.hiss({ at: sip, length: 0.42, from: 1500, to: 2600, gain: 0.035, q: 1.6 });
+    // The throat closes with a soft click and opens again lower: two short, falling notes.
+    const pitch = 0.94 + Math.random() * 0.12;
+    this.tone({ at: swallow, length: 0.075, from: 330 * pitch, to: 150 * pitch, gain: 0.2 });
+    this.hiss({ at: swallow + 0.01, length: 0.06, from: 700, to: 380, gain: 0.09, q: 2 });
+    this.tone({ at: swallow + 0.13, length: 0.11, from: 125 * pitch, to: 235 * pitch, gain: 0.17 });
+    this.hiss({ at: swallow + 0.2, length: 0.05, from: 520, to: 900, gain: 0.04, q: 2 });
+    this.clink(down);
+  }
+
+  pour(length: number) {
+    this.hiss({ at: 0, length, from: 900, to: 2100, gain: 0.05, q: 0.9 });
+    // The note of a glass rises as it fills.
+    for (let at = 0.08; at < length; at += 0.045 + Math.random() * 0.07) {
+      const pitch = 420 + 620 * (at / length) + Math.random() * 160;
+      this.tone({ at, length: 0.05, from: pitch, to: pitch * 1.35, gain: 0.02 + Math.random() * 0.02 });
+    }
+  }
+
+  clink(at = 0) {
+    [2310, 3870, 5640].forEach((hz, i) => this.tone({ at: at + i * 0.004, length: 0.16 - i * 0.04, from: hz, to: hz * 0.995, gain: 0.03 / (i + 1) }));
+  }
+
+  /** The machine being put down on wood. */
+  thud() {
+    this.play('stop', { gain: 0.5, rate: 0.5, cutoff: 420 });
+  }
+
+  private ready() {
+    if (this.volume === 0) return null;
+    this.wake();
+    return this.context;
+  }
+
+  private swell(at: number, length: number, gain: number) {
+    const level = this.context!.createGain();
+    level.gain.setValueAtTime(0.0001, at);
+    level.gain.exponentialRampToValueAtTime(gain, at + Math.min(0.12, length * 0.2));
+    level.gain.exponentialRampToValueAtTime(0.0001, at + length);
+    level.connect(this.master);
+    level.connect(this.room);
+    return level;
+  }
+
+  private tone({ at, length, from, to, gain }: Swell) {
+    const context = this.ready();
+    if (!context) return;
+    const start = context.currentTime + at;
+    const voice = context.createOscillator();
+    voice.frequency.setValueAtTime(from, start);
+    voice.frequency.exponentialRampToValueAtTime(to, start + length);
+    voice.connect(this.swell(start, length, gain));
+    voice.start(start);
+    voice.stop(start + length);
+  }
+
+  private hiss({ at, length, from, to, gain, q = 1 }: Swell) {
+    const context = this.ready();
+    if (!context) return;
+    const start = context.currentTime + at;
+    const source = context.createBufferSource();
+    source.buffer = this.noise;
+    const band = context.createBiquadFilter();
+    band.type = 'bandpass';
+    band.Q.value = q;
+    band.frequency.setValueAtTime(from, start);
+    band.frequency.exponentialRampToValueAtTime(to, start + length);
+    source.connect(band).connect(this.swell(start, length, gain));
+    source.start(start, Math.random() * 2, length);
   }
 
   dispose() {
