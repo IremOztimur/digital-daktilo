@@ -129,10 +129,10 @@ export default function Daktilo() {
   const kept = useRef<number | null>(null);
   const place = useRef({ x: 0, column: 0 });
   /** The size the text is laid out at. The camera may still be on its way there. */
-  const laid = useRef(settings.size);
+  const laid = useRef(opening ? 1 : settings.size);
   const pinching = useRef(false);
   /** Where the camera is or is heading. */
-  const seated = useRef(settings.size);
+  const seated = useRef(opening ? 1 : settings.size);
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
   const latest = useRef<() => void>(() => {});
@@ -414,7 +414,8 @@ export default function Daktilo() {
     refit(true);
     stage.current?.lean(size / laid.current, pinching.current);
   });
-  const closeness = away ? Math.min(CLOSE.away, settings.size * 0.8) : settings.size;
+  // The opening is composed for the usual distance. Your own is taken up when it is over.
+  const closeness = opening ? 1 : away ? Math.min(CLOSE.away, settings.size * 0.8) : settings.size;
   const arrive = useEffectEvent(() => {
     if (pinching.current) return;
     laid.current = seated.current;
@@ -933,6 +934,7 @@ export default function Daktilo() {
         onOpening={() => {
           document.getElementById('adjust')?.hidePopover();
           if (!stage.current) return;
+          setAway(false);
           setOpening(true);
           void stage.current.open();
         }}

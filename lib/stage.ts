@@ -549,7 +549,13 @@ export class Stage {
   lean(k: number, pinched: boolean) {
     this.zoom.to = k;
     this.zoom.pull = pinched ? 14 : 3;
-    if (this.calm.matches) this.zoom.value = k;
+    // Nobody sees the camera take its place while the room is still dark.
+    if (this.calm.matches || (this.opening && this.opening.t < 0.1)) {
+      const before = this.size.scale;
+      Object.assign(this.zoom, { value: k, speed: 0 });
+      this.see(k);
+      this.regard(before);
+    }
     this.wake();
   }
 
