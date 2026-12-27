@@ -5,7 +5,7 @@ export interface Settings {
   machine: MachineId;
   /** What the next sheet will be. A sheet already started keeps its own. */
   paper: PaperId;
-  /** 1 fills the window comfortably. */
+  /** How close you sit to write; 1 fills the window comfortably. Leaning back is never kept. */
   size: number;
   volume: number;
   carriage: 'moves' | 'still';
@@ -20,6 +20,8 @@ export interface Settings {
 }
 
 const KEY = 'daktilo.settings';
+/** The distances one can write at. */
+export const SEAT = { min: 0.85, max: 1.5 };
 
 export function loadSettings(): Settings {
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,7 +40,9 @@ export function loadSettings(): Settings {
   };
   try {
     const kept = { ...defaults, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
-    return isPaper(kept.paper) ? kept : { ...kept, paper: defaults.paper };
+    if (!isPaper(kept.paper)) kept.paper = defaults.paper;
+    if (!(kept.size >= SEAT.min && kept.size <= SEAT.max)) kept.size = defaults.size;
+    return kept;
   } catch {
     return defaults;
   }

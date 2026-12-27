@@ -1,6 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react';
 import { PAPERS, type PaperId } from '@/lib/papers';
-import type { Settings } from '@/lib/settings';
+import { SEAT, type Settings } from '@/lib/settings';
 import { listSheets, removeSheet, sheetTitle, type Sheet } from '@/lib/sheets';
 import type { MachineId } from '@/lib/sound';
 
@@ -237,8 +237,8 @@ export function Adjust({ settings, onChange, onTry, onTidy, onOpening, onClosed 
               <input
                 type="range"
                 aria-label="How close you sit"
-                min="0.45"
-                max="1.5"
+                min={SEAT.min}
+                max={SEAT.max}
                 step="0.01"
                 value={settings.size}
                 onChange={(e) => onChange({ size: Number(e.target.value) })}
