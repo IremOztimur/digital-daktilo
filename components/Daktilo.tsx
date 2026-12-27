@@ -5,7 +5,7 @@ import { EditorState, Prec, type Transaction } from '@codemirror/state';
 import { EditorView, keymap, placeholder } from '@codemirror/view';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ink, strikeOver, struckRanges } from '@/lib/ink';
-import { loadDesk, loadSettings, storeDesk, storeSettings, type Settings } from '@/lib/settings';
+import { loadDesk, loadSettings, SEAT, storeDesk, storeSettings, type Settings } from '@/lib/settings';
 import { blankSheet, fileName, lastSheet, removeSheet, saveSheet, toMarkdown, type Sheet } from '@/lib/sheets';
 import { keyFor } from '@/lib/keys';
 import { DaktiloSound, returnSeconds } from '@/lib/sound';
@@ -22,7 +22,7 @@ const REACH = 0.65;
 const reach = (carriage: HTMLElement) => parseFloat(getComputedStyle(carriage).lineHeight) * REACH;
 
 /** How close the camera may come and go, and where it goes for "Lean back". */
-const CLOSE = { min: 0.45, max: 1.5, away: 0.55 };
+const CLOSE = { min: 0.45, max: SEAT.max, away: 0.55 };
 
 /** Size of the machine that leaves some desk around it, and room for the tea, in a window like this one. */
 function fitZoom(width: number, height: number) {
@@ -103,7 +103,8 @@ export default function Daktilo() {
   /** The page just thrown away, while it can still be taken back. */
   const [thrown, setThrown] = useState<Sheet | null>(null);
   /** Leaning back for a look at the desk. The next letter brings you back. */
-  const [away, setAway] = useState(false);
+  /** How far you lean back for a moment, if you do. */
+  const [away, setAway] = useState<number | null>(null);
   const [flat, setFlat] = useState(false);
   const [opening, setOpening] = useState(() => settings.opening && !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [sound] = useState(() => new DaktiloSound());
@@ -129,10 +130,10 @@ export default function Daktilo() {
   const kept = useRef<number | null>(null);
   const place = useRef({ x: 0, column: 0 });
   /** The size the text is laid out at. The camera may still be on its way there. */
-  const laid = useRef(settings.size);
+  const laid = useRef(opening ? 1 : settings.size);
   const pinching = useRef(false);
   /** Where the camera is or is heading. */
-  const seated = useRef(settings.size);
+  const seated = useRef(opening ? 1 : settings.size);
   const saving = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dirty = useRef(false);
   const latest = useRef<() => void>(() => {});
@@ -414,7 +415,8 @@ export default function Daktilo() {
     refit(true);
     stage.current?.lean(size / laid.current, pinching.current);
   });
-  const closeness = away ? Math.min(CLOSE.away, settings.size * 0.8) : settings.size;
+  // The opening is composed for the usual distance. Your own is taken up when it is over.
+  const closeness = opening ? 1 : (away ?? settings.size);
   const arrive = useEffectEvent(() => {
     if (pinching.current) return;
     laid.current = seated.current;
@@ -626,7 +628,7 @@ export default function Daktilo() {
             const typed = hear(update.transactions);
             const struck = update.transactions.some((tr) => tr.effects.some((e) => e.is(strikeOver)));
             if (update.docChanged || struck) changed();
-            if (typed) setAway(false);
+            if (typed) setAway(null);
             // Lines that come into view while reading back change the page's measurements too.
             // That is no reason to pull the paper out of the reader's hands.
             if (update.docChanged || update.selectionSet || typed) {
@@ -699,7 +701,9 @@ export default function Daktilo() {
   const pinchOver = useEffectEvent(() => {
     pinching.current = false;
     seat(seated.current);
-    setAway(false);
+    // Further out than one can write from is only leaning back.
+    if (seated.current < SEAT.min) return setAway(seated.current);
+    setAway(null);
     setSettings((now) => ({ ...now, size: seated.current }));
   });
   useEffect(() => {
@@ -886,7 +890,7 @@ export default function Daktilo() {
         <button
           className="lean"
           onClick={() => {
-            setAway(!away);
+            setAway(away ? null : CLOSE.away);
             refocus();
           }}
         >
@@ -923,6 +927,7 @@ export default function Daktilo() {
         settings={settings}
         onChange={(patch) => {
           setSettings((now) => ({ ...now, ...patch }));
+          if (patch.size) setAway(null);
           if (!patch.paper) return;
           sound.paper();
           clearTimeout(saving.current);
@@ -933,6 +938,7 @@ export default function Daktilo() {
         onOpening={() => {
           document.getElementById('adjust')?.hidePopover();
           if (!stage.current) return;
+          setAway(null);
           setOpening(true);
           void stage.current.open();
         }}
